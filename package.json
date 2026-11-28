@@ -1,0 +1,21 @@
+{
+  "name": "lumicast",
+  "private": true,
+  "description": "Lumicast: turn jewelry photos into 3D CAD models.",
+  "type": "module",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build -w client",
+    "start": "npm run start -w server",
+    "db:setup": "npm run db:setup -w server",
+    "admin:password": "npm run admin:password -w server",
+    "check": "npm run check -w server && npm run lint -w client"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "name": "@lumicast/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --disable-warning=ExperimentalWarning --watch-path=src src/index.ts",
+    "start": "node --disable-warning=ExperimentalWarning src/index.ts",
+    "db:setup": "node scripts/db-setup.ts",
+    "admin:password": "node scripts/set-admin.ts",
+    "check": "tsc --noEmit -p .",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/*.test.ts"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "multer": "^2.0.2",
+    "pg": "^8.23.1",
+    "rhino3dm": "8.35.0",
+    "sharp": "0.34.5"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/multer": "^2.0.0",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "typescript": "^5.9.0"
+  }
+}
