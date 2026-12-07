@@ -1,5 +1,5 @@
 {
-  "name": "@lumicast/server",
+  "name": "@image-generator/server",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,20 +8,24 @@
     "db:setup": "node scripts/db-setup.ts",
     "admin:password": "node scripts/set-admin.ts",
     "check": "tsc --noEmit -p .",
-    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/*.test.ts"
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/*.test.ts",
+    "inventory:import": "node --disable-warning=ExperimentalWarning scripts/inventory-import.ts"
   },
   "dependencies": {
+    "@gltf-transform/core": "^4.5.1",
     "express": "^5.1.0",
+    "gltf-validator": "^2.0.0-dev.3.10",
     "multer": "^2.0.2",
     "pg": "^8.23.1",
-    "rhino3dm": "8.35.0",
-    "sharp": "0.34.5"
+    "sharp": "0.34.5",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "@types/express": "^5.0.3",
     "@types/multer": "^2.0.0",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.23.1",
+    "@types/yauzl": "^3.4.0",
     "typescript": "^5.9.0"
   }
 }

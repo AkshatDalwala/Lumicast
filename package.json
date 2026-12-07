@@ -1,7 +1,7 @@
 {
-  "name": "lumicast",
+  "name": "image-generator",
   "private": true,
-  "description": "Lumicast: turn jewelry photos into 3D CAD models.",
+  "description": "Image Generator: jewelry photos and video frames edited onto a white background.",
   "type": "module",
   "workspaces": [
     "server",
@@ -13,7 +13,8 @@
     "start": "npm run start -w server",
     "db:setup": "npm run db:setup -w server",
     "admin:password": "npm run admin:password -w server",
-    "check": "npm run check -w server && npm run lint -w client"
+    "check": "npm run check -w server && npm run lint -w client",
+    "inventory:import": "npm run inventory:import -w server --"
   },
   "engines": {
     "node": ">=24"

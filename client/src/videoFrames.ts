@@ -125,7 +125,7 @@ function workCanvases(video: HTMLVideoElement) {
 }
 
 /** Looks at a bounded number of moments across the video. Only small previews and numbers are kept in memory. */
-export async function scanVideo(file: File, o: { count?: number; signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {}): Promise<Scan> {
+export async function scanVideo(file: File, o: { count?: number; signal?: AbortSignal; onProgress?: (done: number, total: number, found: Candidate) => void } = {}): Promise<Scan> {
   const { video, release } = await openVideo(file, o.signal);
   try {
     const duration = video.duration;
@@ -140,7 +140,7 @@ export async function scanVideo(file: File, o: { count?: number; signal?: AbortS
       await seekTo(video, time, o.signal);
       thumb.getContext("2d")!.drawImage(video, 0, 0, thumb.width, thumb.height);
       candidates.push({ time, thumb: thumb.toDataURL("image/jpeg", 0.7), ...measure(video, small, tiny) });
-      o.onProgress?.(k + 1, n);
+      o.onProgress?.(k + 1, n, candidates[k]);
     }
     return { duration, width: video.videoWidth, height: video.videoHeight, candidates, topSharp: Math.max(...candidates.map((c) => c.sharp)) || 1 };
   } finally {

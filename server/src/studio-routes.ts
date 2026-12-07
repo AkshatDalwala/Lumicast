@@ -2,15 +2,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { Router, type Request, type Response } from "express";
 import multer from "multer";
-import { config } from "./config.ts";
-import { sniffImage, startConversion, storedInputs, usedToday } from "./conversions.ts";
-import { getConversion, pool, settings } from "./db.ts";
+import { gemini, IMAGE_MODELS, SIZE_PIXELS } from "./config-images.ts";
+import { pool } from "./db.ts";
+import { sniffImage } from "./fsutil.ts";
 import {
   addSources, createBatch, createProject, geminiStatus, getProjectRow, imagesToday, listProjects, MAX_SOURCES, projectPublic, VIDEO_FRAMES,
-  createEditBatch, estimatePerImage, regenerate, studioDir, StudioError, type ImageRow,
+  createEditBatch, estimate, regenerate, studioDir, StudioError, type ImageRow, publicReferences, referencesFor, type ReferenceChoice,
+  assembleEdit, describeEdit, editSizes, cropSource, SUPPORTING_MAX, type EditOptions, estimatePerImage,
+  analysisBlocker, gateStatus, assembleAnalysis, ASSUMED_TEXT_OUTPUT_TOKENS, createAnalysis, createAnalysisSet, planAnalysis, planGeneration, runEvidence, requestInspection, textEstimate,
+  SUPPORTING_PICK_MAX, type AnalysisOptions, type SupportingChoice, assembleInspection, MODEL_IMAGE_LIMIT,
+  planSingleCall, assembleSingleCall, createSingleCallBatch,
 } from "./studio.ts";
+import { INSPECTION_MAX_CROPS } from "./studio-crops.ts";
+import { buildBody } from "./gemini.ts";
+import { sourceQuality } from "./studio-quality.ts";
+import { inventory as invConfig } from "./inventory-config.ts";
 import { toJpeg, zip } from "./studio-files.ts";
-import { CATEGORIES, cleanFacts, cleanLabel, imageFileName, METAL_LABEL, GEM_LABEL, parseRequest, VIEW_LABEL, type Category, type StudioSettings } from "./studio-prompts.ts";
+import { detectLoop } from "./studio-loop.ts";
+import { buildEditPrompt, DEFAULT_FRAMING, EDIT_SYSTEM, FRAMING_MODES, FRAMING_NAME, INSPECTION_SYSTEM, type Framing } from "./studio-prompts.ts";
+import { ANALYSIS_PROMPT_VERSION, ANALYSIS_SYSTEM, CATEGORIES, cleanFacts, cleanLabel, EDIT_PROMPT_VERSION, INSPECTION_PROMPT_VERSION, imageFileName, METAL_LABEL, GEM_LABEL, parseRequest, VIEW_LABEL, type Category, type StudioSettings } from "./studio-prompts.ts";
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024, files: MAX_SOURCES } });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -18,6 +28,15 @@ const cleanName = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().sl
 const category = (v: unknown): Category => (CATEGORIES.includes(v as Category) ? (v as Category) : "other");
 
 export const studio = Router();
+
+// Historical reports remain readable, but old clients cannot start extra paid text calls or analysis-based runs.
+studio.use((req, res, next) => {
+  if (req.method === "POST" && /\/(analyses|analysis-preview|edits|request-preview|inspect|inspection-preview)\/?$/.test(req.path)) {
+    res.status(410).json({ error: "Separate analysis and inspection are disabled. Select the original frames and Generate: one image request per view." });
+    return;
+  }
+  next();
+});
 
 const fail = (res: Response, e: unknown) => {
   if (e instanceof StudioError) return res.status(e.status).json({ error: e.message });
@@ -49,10 +68,14 @@ function checkUploads(req: Request, res: Response) {
 
 studio.get("/config", async (_req, res) => {
   const st = geminiStatus();
-  const g = config.gemini;
-  res.json({ ready: st.ready, reason: st.reason, provider: "Gemini", model: g.model, imageSize: g.imageSize, aspectRatio: g.aspectRatio,
-    maxOutputs: g.maxOutputs, maxImages: g.maxImages, maxSources: MAX_SOURCES, videoFrames: VIDEO_FRAMES,
-    pricePerImageUsd: estimatePerImage(), priceIsListPrice: g.pricePerImageUsd === null,
+  const g = gemini;
+  const est = estimate();
+  res.json({ ready: st.ready, reason: st.reason, provider: "Gemini", model: g.model, modelLabel: IMAGE_MODELS[g.model]?.label ?? g.model, imageSize: g.imageSize, aspectRatio: g.aspectRatio,
+    promptVersion: EDIT_PROMPT_VERSION, workflow: "single-generation-call", callsPerImage: 1,
+    framingModes: FRAMING_MODES.map((id) => ({ id, name: FRAMING_NAME[id] })), defaultFraming: DEFAULT_FRAMING, inspectionMaxCrops: INSPECTION_MAX_CROPS,
+    editSizes: editSizes(), supportingMax: SUPPORTING_MAX, supportingPickMax: SUPPORTING_PICK_MAX, priceBySize: Object.fromEntries(editSizes().map((z) => [z, estimate(0, z)])),
+    maxReferences: invConfig.maxReferences, modelsAppUrl: invConfig.modelsAppUrl, maxOutputs: g.maxOutputs, maxImages: g.maxImages, maxSources: MAX_SOURCES, videoFrames: VIDEO_FRAMES,
+    pricePerImageUsd: est.perImageUsd, priceIsListPrice: est.source === "list", price: est,
     remainingToday: Math.max(0, g.dailyLimit - (await imagesToday())), dailyLimit: g.dailyLimit });
 });
 
@@ -64,22 +87,22 @@ studio.post("/projects", upload.array("images", MAX_SOURCES), async (req, res) =
   const files = checkUploads(req, res);
   if (!files) return;
   try {
-    const id = await createProject({ name: cleanName(req.body?.name) || "Untitled piece", category: category(req.body?.category), images: files, origin: "upload" });
+    const name = cleanName(req.body?.name) || "Untitled piece";
+    let kind = category(req.body?.category);
+    if (req.body?.category === "auto") {
+      const words = name.toLowerCase().split(/[^a-z]+/);
+      const matches = CATEGORIES.filter((k) => k !== "other" && words.some((w) => w.replace(/s$/, "") === k.replace(/s$/, "")));
+      if (matches.length === 1) kind = matches[0];
+      else if (matches.length === 0) {
+        for (const file of files) {
+          const loop = await detectLoop(file.buffer).catch(() => null);
+          if (loop?.map?.rear && loop.map.frontScore >= 0.6 && loop.map.rearScore >= 0.65) { kind = "bracelet"; break; }
+        }
+      }
+    }
+    const id = await createProject({ name, category: kind, images: files });
     res.status(201).json(await projectPublic(id));
   } catch (e) { if ((e as Error).message.includes("could not be read")) return res.status(400).json({ error: (e as Error).message }); throw e; }
-});
-
-/** Project from a 3D model's stored photos. Reuses the project already linked to that model. */
-studio.post("/projects/from-conversion/:id", async (req, res) => {
-  const id = String(req.params.id);
-  const conv = UUID.test(id) ? await getConversion(id) : undefined;
-  if (!conv) return res.status(404).json({ error: "This model was not found." });
-  const { rows: [existing] } = await pool.query<{ id: string }>("SELECT id FROM studio_projects WHERE conversion_id = $1 ORDER BY created_at LIMIT 1", [id]);
-  if (existing) return res.json(await projectPublic(existing.id));
-  const images = storedInputs(conv);
-  if (!images) return res.status(410).json({ error: "The original photos of this model are no longer stored." });
-  const pid = await createProject({ name: conv.name, category: "other", images, conversionId: conv.id, origin: "conversion" });
-  res.status(201).json(await projectPublic(pid));
 });
 
 async function project(req: Request, res: Response) {
@@ -112,7 +135,157 @@ studio.patch("/projects/:id", async (req, res) => {
   res.json(await projectPublic(p.id));
 });
 
-/** Generate selected views: { requestKey, sourceIds }. One paid request per chosen original, nothing else. */
+/** Link this project to an inventory product (or unlink with productId null): { productId, confirm, metal }.
+ *  confirm = a person states the uploaded piece IS this product and the product's inventory files show it: the
+ *  product's suggested file links become verified, with that statement recorded as human evidence. */
+studio.put("/projects/:id/inventory", async (req, res) => {
+  const p = await project(req, res);
+  if (!p) return;
+  const pid = req.body?.productId;
+  if (pid === null) {
+    await pool.query("UPDATE studio_projects SET inventory = NULL, updated_at = now() WHERE id = $1", [p.id]);
+    return res.json(await projectPublic(p.id));
+  }
+  if (!UUID.test(String(pid))) return res.status(400).json({ error: "Choose an inventory product." });
+  const { rows: [prod] } = await pool.query<{ id: string; product_code: string }>("SELECT id, product_code FROM inventory_products WHERE id = $1", [String(pid)]);
+  if (!prod) return res.status(404).json({ error: "Inventory product not found." });
+  const metal = ["white", "yellow", "rose", "two-tone"].includes(req.body?.metal) ? req.body.metal : null;
+  const confirm = req.body?.confirm === true;
+  if (confirm) {
+    await pool.query(`UPDATE inventory_links SET status = 'verified', set_by = 'human', updated_at = now(),
+        evidence = evidence || jsonb_build_array(jsonb_build_object('source', 'human', 'detail', $2::text, 'at', now()))
+      WHERE product_id = $1 AND status = 'suggested' AND NOT evidence @> '[{"source":"model-naming-conflict"}]'`,
+      [prod.id, `Confirmed while linking image project "${p.name}": the uploaded piece is this product`]);
+  }
+  const inv = { productId: prod.id, productCode: prod.product_code, confirmedAt: confirm ? new Date().toISOString() : null, metal };
+  await pool.query("UPDATE studio_projects SET inventory = $2, updated_at = now() WHERE id = $1", [p.id, JSON.stringify(inv)]);
+  res.json(await projectPublic(p.id));
+});
+
+/** The references an edit would use now (proposed set and all candidates), with the cost estimate. Local only. */
+studio.get("/projects/:id/references", async (req, res) => {
+  const p = await project(req, res);
+  if (!p) return;
+  const { proposeReferences } = await import("./inventory.ts");
+  const r = await proposeReferences(p);
+  const pub = (x: typeof r.refs) => publicReferences({ mode: r.mode, note: r.note, refs: x, max: r.max })!.refs;
+  res.json({ mode: r.mode, note: r.note, max: r.max, proposed: pub(r.refs), candidates: pub(r.candidates), supportingMax: SUPPORTING_MAX,
+    estimate: { originalOnly: estimate(0), proposed: estimate(r.refs.length) } });
+});
+
+const uuids = (v: unknown, max: number) => (Array.isArray(v) ? (v as unknown[]).map(String).filter((x) => UUID.test(x)).slice(0, max) : []);
+const refChoice = (v: unknown): ReferenceChoice => (v === "none" ? "none" : Array.isArray(v) ? uuids(v, 10) : "auto");
+const supChoice = (v: unknown): SupportingChoice => (v === "none" ? "none" : Array.isArray(v) ? uuids(v, 20) : "auto");
+const analysisOptions = (b: any): AnalysisOptions => ({ sourceId: String(b?.sourceId ?? ""), supporting: supChoice(b?.supporting), references: refChoice(b?.references) });
+const editOptions = (b: any): EditOptions => ({ analysisIds: uuids(b?.analysisIds, 10), override: b?.override === true, inspect: b?.inspect !== false, size: typeof b?.size === "string" ? b.size.toUpperCase() : undefined,
+  framing: typeof b?.framing === "string" ? b.framing : undefined, retryOnMismatch: b?.retryOnMismatch === true });
+
+/** Before paying: can the floor reflection of this bracelet be removed from the frame? */
+async function reflectionWarning(file: string, category: string): Promise<string[]> {
+  if (category !== "bracelet") return [];
+  const { map, reason } = await detectLoop(await fs.promises.readFile(file)).catch(() => ({ map: null, reason: null }));
+  if (map?.rear || (!map && !/mirror/.test(reason ?? ""))) return [];
+  return [map ? "The floor reflection beneath this bracelet can be removed before sending, but not inside the loop. Another frame may give a safer result."
+    : "The floor reflection of this bracelet cannot be removed before sending, so it may be drawn as jewelry. Choose a frame with the clasp at the back and the whole front row visible."];
+}
+
+/** Source hints for one target: local measurements and a resolution note. Never blocking. */
+async function sourceWarnings(projectId: string, t: { file: string; width: number | null; height: number | null }, size: string, category: string) {
+  const q = await sourceQuality(path.join(studioDir(projectId), t.file));
+  const longSide = Math.max(t.width ?? 0, t.height ?? 0);
+  const want = SIZE_PIXELS[size] ?? 0;
+  return [
+    ...(await reflectionWarning(path.join(studioDir(projectId), t.file), category)),
+    ...(q?.warnings ?? []),
+    ...(longSide && want > longSide * 1.2 ? [`The original is ${t.width} × ${t.height}; ${size} asks for about ${want} px. Extra pixels are made by the model and are not recovered source information.`] : []),
+  ];
+}
+
+/** Stage A preview: the exact analysis request (same code that sends), with no image data. Nothing is sent. */
+studio.post("/projects/:id/analysis-preview", async (req, res) => {
+  const p = await project(req, res);
+  if (!p) return;
+  try {
+    const plan = await planAnalysis(p, analysisOptions(req.body));
+    const a = await assembleAnalysis(p.id, plan);
+    res.json({
+      sourceId: plan.target.id, label: plan.target.label, model: a.call.model, promptVersion: ANALYSIS_PROMPT_VERSION, systemInstruction: { sentAs: "systemInstruction", version: ANALYSIS_PROMPT_VERSION, chars: ANALYSIS_SYSTEM.length },
+      generationConfig: buildBody(a.call.prompt, [], "", null, a.call.system, true).generationConfig, prompt: a.call.prompt, parts: a.parts, references: publicReferences(plan.referenceSet),
+      estimate: a.estimate, sourceWarnings: await sourceWarnings(p.id, plan.target, gemini.imageSize, p.category), paidRequests: 1, retries: 0,
+    });
+  } catch (e) { fail(res, e); }
+});
+
+const runOptions = (b: any) => ({
+  sourceIds: uuids(b?.sourceIds, 20), references: refChoice(b?.references),
+  thenGenerate: { size: typeof b?.size === "string" ? b.size.toUpperCase() : gemini.imageSize, framing: (typeof b?.framing === "string" ? b.framing : DEFAULT_FRAMING) as Framing, inspect: b?.inspect !== false, override: b?.override === true, retryOnMismatch: b?.retryOnMismatch === true },
+});
+
+// Old inspect/retry/override flags are intentionally ignored; they cannot create extra paid calls.
+const singleOptions = (b: any) => ({ sourceIds: uuids(b?.sourceIds, 20), references: refChoice(b?.references),
+  size: typeof b?.size === "string" ? b.size.toUpperCase() : gemini.imageSize,
+  framing: typeof b?.framing === "string" ? b.framing : DEFAULT_FRAMING });
+
+/** Exact single-call generation preview. Local preparation only; no provider request. */
+studio.post("/projects/:id/run-preview", async (req, res) => {
+  const p = await project(req, res);
+  if (!p) return;
+  try {
+    const plan = await planSingleCall(p.id, singleOptions(req.body));
+    const views = [];
+    for (const [i, target] of plan.targets.entries()) {
+      const request = await assembleSingleCall(p.id, { ...plan.settings, model: gemini.model, target, label: plan.settings.labels[i],
+        supporting: plan.supporting[i], referenceSet: plan.referenceSet, framing: plan.settings.framing! });
+      const described = describeEdit(request);
+      views.push({ sourceId: target.id, label: target.label, parts: request.parts, prompt: request.call.prompt,
+        systemInstruction: described.systemInstruction, references: publicReferences(plan.referenceSet),
+        sourceWarnings: await sourceWarnings(p.id, target, plan.settings.size, p.category),
+        calls: [{ step: "Generate", kind: "image", estimateUsd: described.estimate.perImageUsd }], possibleRetry: [] });
+    }
+    const total = views.flatMap((v) => v.calls).reduce((n, c) => n + (c.estimateUsd ?? 0), 0);
+    res.json({
+      views, size: plan.settings.size, framing: plan.settings.framing, inspect: false, retryOnMismatch: false, model: gemini.model,
+      possibleRetryUsd: 0, versions: { generation: EDIT_PROMPT_VERSION },
+      generationConfig: buildBody("", [], plan.settings.size, gemini.aspectRatio, EDIT_SYSTEM).generationConfig,
+      totalEstimateUsd: total ? Math.round(total * 10_000) / 10_000 : null, paidRequests: views.length, retries: 0,
+      estimateNote: "Image output and estimated inputs only. Variable generation thinking/text, taxes and exchange-rate fees are extra; this is not a fixed-price quote.",
+    });
+  } catch (e) { fail(res, e); }
+});
+
+/** One "Generate": one image request per selected original. Extra paid-action flags cannot add calls. */
+studio.post("/projects/:id/runs", async (req, res) => {
+  const p = await project(req, res);
+  if (!p) return;
+  const st = geminiStatus();
+  if (!st.ready) return res.status(503).json({ error: st.reason });
+  const key = String(req.body?.requestKey ?? "");
+  if (!/^[\w-]{8,64}$/.test(key)) return res.status(400).json({ error: "Missing request key." });
+  try {
+    const r = await createSingleCallBatch(p.id, key, singleOptions(req.body));
+    res.status(r.created ? 201 : 200).json(await projectPublic(p.id));
+  } catch (e) { fail(res, e); }
+});
+
+/** Stage A: { requestKey, sourceIds: [ids] } analyses each selected view with the other selected views as evidence
+ *  (one text request per view); or { requestKey, sourceId, supporting, references } for one view. */
+studio.post("/projects/:id/analyses", async (req, res) => {
+  const p = await project(req, res);
+  if (!p) return;
+  const st = geminiStatus();
+  if (!st.ready) return res.status(503).json({ error: st.reason });
+  const key = String(req.body?.requestKey ?? "");
+  if (!/^[\w-]{8,64}$/.test(key)) return res.status(400).json({ error: "Missing request key." });
+  try {
+    const r = Array.isArray(req.body?.sourceIds)
+      ? await createAnalysisSet(p.id, key, { sourceIds: uuids(req.body.sourceIds, 20), references: refChoice(req.body?.references) })
+      : await createAnalysis(p.id, key, analysisOptions(req.body));
+    res.status(r.created ? 201 : 200).json(await projectPublic(p.id));
+  } catch (e) { fail(res, e); }
+});
+
+/** Generate from analyses: { requestKey, analysisIds, override, inspect, size }. One image request per analysis,
+ *  then (if inspect) one text inspection per returned image. Nothing else, no retries. */
 studio.post("/projects/:id/edits", async (req, res) => {
   const p = await project(req, res);
   if (!p) return;
@@ -120,11 +293,82 @@ studio.post("/projects/:id/edits", async (req, res) => {
   if (!st.ready) return res.status(503).json({ error: st.reason });
   const key = String(req.body?.requestKey ?? "");
   if (!/^[\w-]{8,64}$/.test(key)) return res.status(400).json({ error: "Missing request key." });
-  const ids = Array.isArray(req.body?.sourceIds) ? (req.body.sourceIds as unknown[]).map(String).filter((x) => UUID.test(x)) : [];
   try {
-    const r = await createEditBatch(p.id, key, ids);
+    const r = await createEditBatch(p.id, key, editOptions(req.body));
     res.status(r.created ? 201 : 200).json(await projectPublic(p.id));
   } catch (e) { fail(res, e); }
+});
+
+/** The complete call sequence "Generate" would start, built by the same code that sends: per analysis the image
+ *  request (images with roles and labels, v6 instruction, prompt with the saved analysis, generationConfig) and, if
+ *  chosen, the inspection call, each with its estimate. Local only: nothing is sent and no image data is returned. */
+studio.post("/projects/:id/request-preview", async (req, res) => {
+  const p = await project(req, res);
+  if (!p) return;
+  try {
+    const o = editOptions(req.body);
+    const plan = await planGeneration(p.id, { ...o, override: true }); // describe blocked ones too; sending still checks
+    const requests = [];
+    for (const [i, a] of plan.analyses.entries()) {
+      const t = plan.targets[i];
+      const supporting = a.supporting_ids.map((id) => plan.all.find((s) => s.id === id)).filter((s): s is NonNullable<typeof s> => !!s);
+      const r = await assembleEdit(p.id, { model: gemini.model, size: plan.settings.size, aspect: plan.settings.aspect, target: t, label: plan.settings.labels[i], supporting, referenceSet: a.reference_set, analysis: a, override: gateStatus(a) !== "READY", framing: plan.settings.framing!, category: plan.settings.category });
+      const blocker = analysisBlocker(a);
+      // Inspection: the originals (no inventory references), the result and up to INSPECTION_MAX_CROPS native crops.
+      const insImages = r.parts.filter((x) => x.role !== "inventory").length + 1;
+      const inspection = o.inspect ? textEstimate(insImages + Math.max(0, Math.min(INSPECTION_MAX_CROPS, MODEL_IMAGE_LIMIT - insImages)), 7000, "inspection") : null;
+      requests.push({ analysisId: a.id, sourceId: t.id, label: plan.settings.labels[i], analysisStatus: gateStatus(a), blocker, experimental: !!blocker, ...describeEdit(r), sourceWarnings: await sourceWarnings(p.id, t, plan.settings.size, plan.settings.category),
+        calls: [{ step: "Generate", kind: "image", estimateUsd: estimatePerImage(r.parts.length - 1, plan.settings.size, r.call.prompt.length) }, ...(inspection ? [{ step: "Inspect", kind: "text", estimateUsd: inspection.usd }] : [])] });
+    }
+    const total = requests.flatMap((r) => r.calls).reduce((n, c) => n + (c.estimateUsd ?? 0), 0);
+    res.json({ requests, inspect: o.inspect, size: plan.settings.size, canSend: requests.every((r) => !r.blocker) || o.override, totalEstimateUsd: total ? Math.round(total * 10_000) / 10_000 : null,
+      assumedTextOutputTokens: ASSUMED_TEXT_OUTPUT_TOKENS });
+  } catch (e) { fail(res, e); }
+});
+
+/** The exact Stage C request for one result, built by the same code that sends: originals, the whole result and its
+ *  native-pixel crops (coordinates, sizes, labels), prompt and estimate. Local only: nothing is sent, no image data. */
+studio.post("/images/:id/inspection-preview", async (req, res) => {
+  const r = await image(req, res);
+  if (!r) return;
+  if (r.status !== "ready" || !r.file) return res.status(409).json({ error: "Only a returned image can be inspected." });
+  if (!r.input?.parts) return res.status(409).json({ error: "This older image has no record of its original evidence, so it cannot be inspected." });
+  try {
+    const a = await assembleInspection(r.project_id, r);
+    res.json({ model: a.call.model, systemInstruction: { sentAs: "systemInstruction", version: INSPECTION_PROMPT_VERSION, chars: INSPECTION_SYSTEM.length },
+      generationConfig: buildBody(a.call.prompt, [], "", null, a.call.system, true).generationConfig, prompt: a.call.prompt, parts: a.parts, cropsNote: a.cropsNote,
+      estimate: a.estimate, paidRequests: 1, retries: 0 });
+  } catch (e) { fail(res, e); }
+});
+
+/** Stage C on demand: { confirm: true }. One text request; never changes the review status. */
+studio.post("/images/:id/inspect", async (req, res) => {
+  const id = String(req.params.id);
+  if (!UUID.test(id)) return res.status(404).json({ error: "Image not found." });
+  if (req.body?.confirm !== true) return res.status(400).json({ error: "Confirm the inspection request first." });
+  try {
+    const r = await requestInspection(id);
+    res.json(await projectPublic(r.projectId));
+  } catch (e) { fail(res, e); }
+});
+
+/** A hand-made crop of one original, saved as a NEW original next to it (lossless). The original stays unchanged.
+ *  { left, top, width, height } in the original's pixels. Never automatic. */
+studio.post("/sources/:id/crop", async (req, res) => {
+  const id = String(req.params.id);
+  if (!UUID.test(id)) return res.status(404).json({ error: "Image not found." });
+  try {
+    const projectId = await cropSource(id, { left: Number(req.body?.left), top: Number(req.body?.top), width: Number(req.body?.width), height: Number(req.body?.height) });
+    res.status(201).json(await projectPublic(projectId));
+  } catch (e) { fail(res, e); }
+});
+
+/** Local measurements of one original (soft focus, product size in frame). Non-blocking hints only. */
+studio.get("/sources/:id/quality", async (req, res) => {
+  const id = String(req.params.id);
+  const { rows: [src] } = UUID.test(id) ? await pool.query<{ project_id: string; file: string }>("SELECT project_id, file FROM studio_sources WHERE id = $1", [id]) : { rows: [] };
+  if (!src) return res.status(404).json({ error: "Image not found." });
+  res.json(await sourceQuality(path.join(studioDir(src.project_id), src.file)));
 });
 
 /** Rename a view or change an original's label: { label }. */
@@ -134,48 +378,6 @@ studio.patch("/sources/:id", async (req, res) => {
   if (!src) return res.status(404).json({ error: "Image not found." });
   await pool.query("UPDATE studio_sources SET label = $2 WHERE id = $1", [id, cleanLabel(req.body?.label) || null]);
   res.json(await projectPublic(src.project_id));
-});
-
-/** Start a 3D model from images the user picked: { imageIds, sourceIds, detail }. Edited images must be approved.
- *  This spends 3D credits, so it only ever runs from this explicit request. */
-studio.post("/projects/:id/to-3d", async (req, res) => {
-  const p = await project(req, res);
-  if (!p) return;
-  const pick = (v: unknown) => (Array.isArray(v) ? (v as unknown[]).map(String).filter((x) => UUID.test(x)) : []);
-  const imageIds = pick(req.body?.imageIds), sourceIds = pick(req.body?.sourceIds);
-  const total = imageIds.length + sourceIds.length;
-  if (total < 1 || total > 4) return res.status(400).json({ error: "Choose 1 to 4 images for the 3D model." });
-  const dir = studioDir(p.id);
-  const files: { file: string }[] = [];
-  if (imageIds.length) {
-    const { rows } = await pool.query<{ id: string; file: string | null; review: string; status: string }>(
-      "SELECT i.id, i.file, i.review, i.status FROM studio_images i JOIN studio_batches b ON b.id = i.batch_id WHERE b.project_id = $1 AND i.id = ANY($2)", [p.id, imageIds]);
-    if (rows.length !== imageIds.length) return res.status(400).json({ error: "One of the chosen images is not part of this project." });
-    if (rows.some((r) => r.status !== "ready" || r.review !== "approved" || !r.file)) return res.status(409).json({ error: "Only approved images can be used for the 3D model. Approve them first, or use the originals." });
-    for (const id of imageIds) files.push({ file: rows.find((r) => r.id === id)!.file! });
-  }
-  if (sourceIds.length) {
-    const { rows } = await pool.query<{ id: string; file: string }>("SELECT id, file FROM studio_sources WHERE project_id = $1 AND id = ANY($2)", [p.id, sourceIds]);
-    if (rows.length !== sourceIds.length) return res.status(400).json({ error: "One of the chosen originals is not part of this project." });
-    for (const id of sourceIds) files.push({ file: rows.find((r) => r.id === id)!.file });
-  }
-  if (!settings.meshyKey()) return res.status(503).json({ error: "The 3D converter is not set up yet: the API key is missing on the server." });
-  if ((await usedToday()) >= settings.dailyLimit()) return res.status(429).json({ error: `Today's limit of ${settings.dailyLimit()} 3D models is reached.` });
-  const images = [];
-  for (const [i, f] of files.entries()) {
-    const full = path.join(dir, f.file);
-    if (!fs.existsSync(full)) return res.status(410).json({ error: "One of the chosen images is no longer stored." });
-    // The 3D service takes JPG or PNG up to 20 MB: large or WebP images are converted to PNG/JPG first.
-    let buffer: Buffer = fs.readFileSync(full);
-    let mimetype = sniffImage(buffer);
-    if (mimetype === "image/webp" || buffer.length > 18 * 1024 * 1024) { buffer = await toJpeg(full); mimetype = "image/jpeg"; }
-    if (!mimetype) return res.status(400).json({ error: "One of the chosen images could not be read." });
-    images.push({ buffer, mimetype, originalname: `view-${i + 1}` });
-  }
-  const detail = req.body?.detail === "standard" ? "standard" : "high";
-  const conversion = await startConversion(images, { detail, aiModel: settings.aiModel() }, p.name);
-  if (conversion.status !== "failed" && conversion.status !== "unknown") await pool.query("UPDATE studio_projects SET conversion_id = $2 WHERE id = $1 AND conversion_id IS NULL", [p.id, conversion.id]);
-  res.status(conversion.status === "failed" || conversion.status === "unknown" ? 502 : 201).json(conversion);
 });
 
 studio.post("/projects/:id/sources", upload.array("images", MAX_SOURCES), async (req, res) => {
@@ -195,7 +397,7 @@ studio.post("/projects/:id/batches", async (req, res) => {
   if (!s.ready) return res.status(503).json({ error: s.reason });
   const key = String(req.body?.requestKey ?? "");
   if (!/^[\w-]{8,64}$/.test(key)) return res.status(400).json({ error: "Missing request key." });
-  const parsed = parseRequest(req.body, config.gemini.maxImages);
+  const parsed = parseRequest(req.body, gemini.maxImages);
   if ("error" in parsed) return res.status(400).json({ error: parsed.error });
   try {
     const r = await createBatch(p.id, key, parsed.settings, parsed.views);
@@ -274,7 +476,7 @@ studio.get("/batches/:id/zip", async (req, res) => {
     product: b.name, generator: "AI studio images (not rendered from the 3D model)", provider: b.provider, model: b.model, promptVersion: b.prompt_version,
     appearance: { metal: METAL_LABEL[b.settings.metal as keyof typeof METAL_LABEL], gemstones: GEM_LABEL[b.settings.gem as keyof typeof GEM_LABEL], background: b.settings.background, category: b.settings.category, pair: b.settings.pair },
     setCreatedAt: b.created_at.toISOString(),
-    note: "Views not shown in the source photos are AI estimates. Check details before publishing.",
+    note: "AI-edited images. Nothing here was verified automatically: check reflections, stones and construction against the originals before publishing.",
     images: [] as unknown[],
   };
   const ordered = b.views.map((v) => rows.find((r) => r.view === v)).filter((r): r is ImageRow => !!r);
@@ -282,7 +484,9 @@ studio.get("/batches/:id/zip", async (req, res) => {
     const { data, ext } = await exportBytes(path.join(studioDir(b.project_id), r.file!), r.mime!, want);
     const name = imageFileName(b.name, b.settings, r.view, ext, r.attempt);
     entries.push({ name, data });
-    manifest.images.push({ file: name, view: VIEW_LABEL[r.view], attempt: r.attempt, accepted: r.accepted, width: r.width, height: r.height, generatedAt: r.finished_at?.toISOString() ?? null });
+    manifest.images.push({ file: name, view: VIEW_LABEL[r.view], attempt: r.attempt, accepted: r.accepted, review: r.review, width: r.width, height: r.height,
+      model: r.model, modelVersion: r.model_version, promptVersion: r.prompt_version, sourceId: r.source_id, generatedAt: r.finished_at?.toISOString() ?? null,
+      requested: r.requested, usage: r.usage, references: publicReferences(r.reference_set) });
   }
   entries.push({ name: "manifest.json", data: Buffer.from(JSON.stringify(manifest, null, 2)) });
   const base = imageFileName(b.name, b.settings, "main", "zip").replace(/_main\.zip$/, "_studio-images.zip");

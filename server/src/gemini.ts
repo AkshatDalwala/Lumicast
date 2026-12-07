@@ -3,7 +3,7 @@
 export interface RefImage { mime: string; data: Buffer; label: string }
 
 export type GeminiOutcome =
-  | { kind: "image"; data: Buffer; mime: string; usage: unknown; note: string | null; images: number; responseId?: string | null }
+  | { kind: "image"; data: Buffer; mime: string; usage: unknown; note: string | null; images: number; responseId?: string | null; modelVersion?: string | null }
   | { kind: "rejected"; message: string; note: string | null; usage: unknown }
   | { kind: "no-image"; message: string; note: string | null; usage: unknown }
   | { kind: "failed"; message: string }
@@ -28,7 +28,9 @@ const ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
 
 export const redact = (t: string) => t.replace(/AIza[\w-]{20,}/g, "[key]").replace(/key=[\w-]+/gi, "key=[key]").slice(0, 400);
 
-export function buildBody(prompt: string, refs: RefImage[], imageSize: string, aspectRatio: string | null = "1:1", system?: string) {
+/** generateContent request. Deliberately absent: `tools` (no Google Search grounding: the supplied product is the only
+ *  source) and `thinkingConfig` (Google documents no thinking level for gemini-3-pro-image; it always thinks). */
+export function buildBody(prompt: string, refs: RefImage[], imageSize: string, aspectRatio: string | null = "1:1", system?: string, textOnly = false) {
   const parts: unknown[] = [];
   for (const r of refs) {
     parts.push({ text: r.label });
@@ -38,7 +40,9 @@ export function buildBody(prompt: string, refs: RefImage[], imageSize: string, a
   return {
     ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
     contents: [{ role: "user", parts }],
-    generationConfig: {
+    // Text answers (analysis, inspection): text output only and no imageConfig. Google lists the model's outputs as
+    // "Image and Text"; it does not document a text-only modality for it explicitly (checked 2026-12-04).
+    generationConfig: textOnly ? { responseModalities: ["TEXT"] } : {
       responseModalities: ["TEXT", "IMAGE"],
       imageConfig: { ...(aspectRatio ? { aspectRatio } : {}), ...(imageSize ? { imageSize } : {}) },
     },
@@ -59,11 +63,13 @@ export function parseResponse(json: any): Exclude<GeminiOutcome, { kind: "failed
   const text = finals.map((p) => (typeof p?.text === "string" ? p.text : "")).join(" ").replace(/\s+/g, " ").trim();
   const note = text ? redact(text).slice(0, 300) : null;
   if (images.length) {
-    return { kind: "image", data: Buffer.from(images[0].inlineData.data, "base64"), mime: images[0].inlineData.mimeType, usage, note, images: images.length, responseId: typeof json?.responseId === "string" ? json.responseId : null };
+    return { kind: "image", data: Buffer.from(images[0].inlineData.data, "base64"), mime: images[0].inlineData.mimeType, usage, note, images: images.length,
+      responseId: typeof json?.responseId === "string" ? json.responseId : null, modelVersion: typeof json?.modelVersion === "string" ? json.modelVersion : null };
   }
   const reason = String(cand?.finishReason ?? "");
   if (SAFETY.test(reason)) return { kind: "rejected", message: `Gemini declined to make this image (${reason}).`, note, usage };
-  return { kind: "no-image", message: `Gemini answered without an image${reason && reason !== "STOP" ? ` (${reason})` : ""}.`, note, usage };
+  const why = reason && reason !== "STOP" ? ` (${reason})` : "";
+  return { kind: "no-image", message: text ? `Gemini returned text only, no image${why}. Nothing was saved as an edit.` : `Gemini answered without an image${why}. Nothing was saved as an edit.`, note, usage };
 }
 
 function httpMessage(status: number, body: any): string {
@@ -118,4 +124,61 @@ export async function generateImage(c: GeminiCall): Promise<GeminiOutcome> {
   }
   if (!json) return { kind: "no-image", message: "Gemini sent an unreadable answer.", note: null, usage: null };
   return parseResponse(json);
+}
+
+export type TextOutcome =
+  | { kind: "text"; text: string; usage: unknown; responseId: string | null; modelVersion: string | null; images: number }
+  | { kind: "rejected"; message: string; usage: unknown }
+  | { kind: "no-text"; message: string; usage: unknown }
+  | { kind: "failed"; message: string }
+  | { kind: "unknown"; message: string };
+
+/** Reads a text answer. Interim "thought" parts are skipped; an image part is ignored but counted. */
+export function parseTextResponse(json: any): Exclude<TextOutcome, { kind: "failed" } | { kind: "unknown" }> {
+  const usage = json?.usageMetadata ?? null;
+  const block = json?.promptFeedback?.blockReason;
+  if (block) return { kind: "rejected", message: `Gemini declined the request (${String(block)}).`, usage };
+  const cand = Array.isArray(json?.candidates) ? json.candidates[0] : undefined;
+  const parts: any[] = (Array.isArray(cand?.content?.parts) ? cand.content.parts : []).filter((p: any) => !p?.thought);
+  const text = parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("\n").trim();
+  const images = parts.filter((p) => typeof p?.inlineData?.data === "string").length;
+  if (text) return { kind: "text", text: text.slice(0, 40_000), usage, images, responseId: typeof json?.responseId === "string" ? json.responseId : null, modelVersion: typeof json?.modelVersion === "string" ? json.modelVersion : null };
+  const reason = String(cand?.finishReason ?? "");
+  if (SAFETY.test(reason)) return { kind: "rejected", message: `Gemini declined to answer (${reason}).`, usage };
+  return { kind: "no-text", message: `Gemini answered without text${reason && reason !== "STOP" ? ` (${reason})` : ""}.`, usage };
+}
+
+export interface TextCall { apiKey: string; model: string; system: string; prompt: string; refs: RefImage[]; timeoutMs: number; fetchImpl?: typeof fetch }
+
+/** One text request (Stage A analysis or Stage C inspection) to the same configured model. No retry. */
+export async function generateText(c: TextCall): Promise<TextOutcome> {
+  const doFetch = c.fetchImpl ?? fetch;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), c.timeoutMs);
+  let res: Response;
+  try {
+    res = await doFetch(`${ENDPOINT}/${encodeURIComponent(c.model)}:generateContent`, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": c.apiKey },
+      body: JSON.stringify(buildBody(c.prompt, c.refs, "", null, c.system, true)), signal: ctrl.signal,
+    });
+  } catch (e) {
+    clearTimeout(timer);
+    const timedOut = ctrl.signal.aborted;
+    console.warn(`[gemini] text ${timedOut ? "timed out" : "connection error"}: ${redact((e as Error).message)}`);
+    if (!timedOut && /ENOTFOUND|ECONNREFUSED|EAI_AGAIN/.test(String((e as any)?.cause?.code ?? (e as Error).message))) return { kind: "failed", message: "Can't reach Gemini from the server (network). Nothing was sent." };
+    return { kind: "unknown", message: timedOut ? "No answer from Gemini in time. Google may still have processed (and charged) this request; it was not retried." : "The connection to Gemini dropped. Google may have processed (and charged) this request; it was not retried." };
+  }
+  let text = "";
+  try { text = await res.text(); } catch { clearTimeout(timer); return { kind: "unknown", message: "The answer from Gemini was cut off. Google may have charged this request; it was not retried." }; }
+  clearTimeout(timer);
+  let json: any = null;
+  try { json = JSON.parse(text); } catch { /* not JSON */ }
+  if (!res.ok) {
+    console.warn(`[gemini] text HTTP ${res.status}: ${redact(String(json?.error?.message ?? text))}`);
+    const m = String(json?.error?.message ?? "");
+    if (res.status === 400 && /modalit/i.test(m)) return { kind: "failed", message: "Gemini refused a text-only answer from this model (response modalities). Nothing was analysed." };
+    return { kind: "failed", message: httpMessage(res.status, json) };
+  }
+  if (!json) return { kind: "no-text", message: "Gemini sent an unreadable answer.", usage: null };
+  return parseTextResponse(json);
 }

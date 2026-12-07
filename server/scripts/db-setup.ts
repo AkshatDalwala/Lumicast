@@ -57,6 +57,23 @@ const { rows: existing } = await adminDb.query<{ datname: string; size: string }
 console.log(existing.length
   ? `\nFound: ${existing.map((d) => `${d.datname} (${d.size})`).join(", ")}`
   : `\nNo existing ${DB} database: a new one will be created.`);
+// The database is shared with the 3D Model Generator project (its own tables). Never reset it while that project
+// still has data in it: that would delete the other project's work too.
+if (existing.some((d) => d.datname === DB)) {
+  const probe = new pg.Client({ host, port, user: admin, password, database: DB });
+  await probe.connect();
+  const { rows: [t] } = await probe.query<{ found: boolean }>("SELECT to_regclass('public.conversions') IS NOT NULL AS found");
+  const o = t.found ? (await probe.query<{ n: number }>("SELECT count(*)::int AS n FROM conversions")).rows[0] : { n: 0 };
+  await probe.end();
+  if (o.n > 0) {
+    console.log(`
+${DB} also holds ${o.n} record(s) of the 3D Model Generator project (conversions).`);
+    console.log("Resetting it would delete that project's data too, so nothing was changed.");
+    await adminDb.end();
+    rl.close();
+    process.exit(1);
+  }
+}
 if ((await ask('Type RESET to delete the old data and rebuild the database: ')) !== "RESET") {
   console.log("Nothing was changed.");
   await adminDb.end();
@@ -98,7 +115,7 @@ await migrate();
 await pool.end();
 
 // Old photos and models belonged to rows that no longer exist.
-fs.rmSync(path.join(dataDir, "conversions"), { recursive: true, force: true });
+fs.rmSync(path.join(dataDir, "studio"), { recursive: true, force: true });
 console.log("Cleared server/data.");
 
 console.log("\nDone. Start the app with `npm run dev`.");

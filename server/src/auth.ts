@@ -7,7 +7,14 @@ import { config } from "./config.ts";
 
 const scrypt = promisify(crypto.scrypt) as (pw: crypto.BinaryLike, salt: crypto.BinaryLike, len: number, opts: crypto.ScryptOptions) => Promise<Buffer>;
 const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
-const COOKIE = "lumicast_admin";
+/** Each app has its own session cookie (the 3D app keeps the original name), so signing in to one app does not sign
+ *  you in to the other, even though browsers send cookies to every port of the same host. */
+let COOKIE = "lumicast_admin";
+export const sessionCookie = () => COOKIE;
+export function useSessionCookie(name: string): void {
+  if (!/^[a-z_]+$/.test(name)) throw new Error("Invalid cookie name.");
+  COOKIE = name;
+}
 const SESSION_MS = 7 * 24 * 3600 * 1000;
 
 export async function hashPassword(password: string): Promise<string> {
@@ -49,7 +56,7 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction) {
 }
 
 /** The whole app is private: every API route and stored file needs the signed-in session, except the health check
- *  and the sign-in routes themselves. Mounted before the routers in index.ts. */
+ *  and the sign-in routes themselves. Mounted before the routers in server.ts. */
 const OPEN = new Set(["/api/health", "/api/admin/login", "/api/admin/logout", "/api/admin/me"]);
 export function requireSignIn(req: Request, res: Response, next: NextFunction) {
   const p = req.path.replace(/\/+$/, "");

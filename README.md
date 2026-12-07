@@ -1,13 +1,16 @@
-# Lumicast
+# Image Generator
 
-Turn jewelry photos into 3D models with the [Meshy](https://www.meshy.ai) API.
+Edit jewelry photos and video frames onto a white background with Gemini.
 
-- **Converter** (`/`): add 1–4 photos of the same piece, choose standard or high detail, create a plain (untextured) CAD model, turn it in 3D and download it as GLB, FBX, OBJ, USDZ or STL.
-- **Admin panel** (`/admin`, sign-in at `/admin/login`; not linked from the converter): Meshy credit balance, usage, and every model (open, download, delete).
+Workflow (`/`): upload a video or photos → manually select source frames → generate white-background images →
+compare with the originals → approve and download. Earlier image projects are listed under `/gallery`.
+
+3D models are **not** made here. They are made by the separate **3D Model Generator** project
+(`D:\3D Model Generator`), which has its own code, settings, port and sign-in.
 
 ```
-client/   React + Vite (converter and admin pages, 3D viewer)
-server/   Express API, Meshy client, PostgreSQL access; stored photos and models in server/data
+client/   React + Vite: pages (Studio, Gallery, Inventory), studio/ (upload, frame picker, review workspace), components/ (shared UI), fx/ (the WebGL diamond and the "being made" light), styles/
+server/   Express API, Gemini client, PostgreSQL access; originals and edited images in server/data/studio
 ```
 
 ## Run
@@ -16,77 +19,84 @@ Needs Node.js 24 or newer and PostgreSQL.
 
 ```
 npm install
-npm run db:setup   # once: creates the database (asks for the PostgreSQL admin password)
 npm run dev
 ```
 
-Open http://localhost:5173. With `LAN_ACCESS=true` in `server/.env`, other devices can use http://<this-PC-IP>:5173.
-After editing `server/.env`, stop `npm run dev` (Ctrl+C) and start it again.
+Open http://localhost:5173 (API on port 4420). With `LAN_ACCESS=true` in `server/.env`, other devices can use
+http://<this-PC-IP>:5173. After editing `server/.env`, stop `npm run dev` (Ctrl+C) and start it again.
 
-## Database
+Production: `npm run build`, then `npm start` serves the built page and the API together on http://localhost:4420.
 
-PostgreSQL database `jewelry_rendering`, used only through the login `jewelry_app`:
+## Settings
 
-| Table | Holds |
-| --- | --- |
-| `conversions` | One row per model: name, status and progress, Meshy task id, options, credits used, error, stored file names |
-| `schema_migrations` | Applied schema version (the server upgrades the schema on start) |
-
-`npm run db:setup` deletes `jewelry_rendering` and `jewelry_rendering_test` together with all their data, creates an empty `jewelry_rendering`, gives `jewelry_app` a new password, saves `DATABASE_URL` in `server/.env` and clears `server/data`. Run it again whenever you want a clean start. Options: `-- --host`, `--port`, `--admin`.
-
-## Set up
-
-All credentials and settings are in `server/.env` (template: `server/.env.example`). Restart `npm run dev` after editing it.
+All credentials and settings are in `server/.env` (template: `server/.env.example`).
 
 | Variable | Meaning |
 | --- | --- |
-| `MESHY_API_KEY` | Meshy API key (meshy.ai → API). The converter is disabled until it is set. |
-| `MESHY_AI_MODEL` | `latest` (Meshy 7.1, default), `meshy-6` or `meshy-6-lite` |
-| `DAILY_LIMIT` | Models allowed per 24 hours (default 25) |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `SESSION_SECRET` | Admin sign-in; set with `npm run admin:password` |
-| `DATABASE_URL` | Written by `npm run db:setup` |
+| `GEMINI_API_KEY` | Google Gemini API key. Image editing is off until it is set. |
+| `GEMINI_IMAGE_MODEL` | `gemini-nano-banana-2.1` (default), `gemini-3-pro-image` or `gemini-3.1-flash-image`. Anything else switches editing off; nothing is substituted. |
+| `GEMINI_IMAGE_SIZE`, `GEMINI_IMAGE_ASPECT_RATIO` | `2K` (default; `1K`, `4K` also allowed) and `1:1` (default) |
+| `GEMINI_TIMEOUT_MS`, `GEMINI_DAILY_IMAGE_LIMIT`, `GEMINI_IMAGE_CONCURRENCY`, `GEMINI_IMAGE_MAX_OUTPUTS_PER_BATCH`, `GEMINI_PRICE_PER_IMAGE_USD` | Timeout, daily cap, parallel requests, images per run, your own price for the estimate |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `SESSION_SECRET` | Sign-in; set with `npm run admin:password` |
+| `DATABASE_URL`, `PORT`, `LAN_ACCESS` | Database, API port (4420), network access |
 
-## How a conversion works
-
-1. The photos are stored in `server/data/conversions/<id>/`.
-2. One photo is sent to Meshy's Image to 3D endpoint; 2–4 photos go to Multi-Image to 3D (the first photo is the front view).
-3. The server checks the task every few seconds. When it is done, all formats are downloaded into the same folder, so they stay available after Meshy's links expire.
-
-Creating a model spends Meshy credits (about 20 per model, 25 with high detail; Meshy refunds failed tasks). The server never resends a request on its own.
-If it can't tell whether Meshy received a request, it marks the model "Check Meshy" so you can check your Meshy dashboard before trying again.
-
-## Production
-
-```
-npm run build
-npm start
-```
-
-`npm start` serves the built app and the API together on http://localhost:4420.
-
-## Studio images
-
-`/images`: Upload a video or photos → select three views → review the originals → white-background images → review and
-download → optionally start a 3D model from the images you approve.
+## How editing works
 
 - **Frames come from the real video.** The browser decodes the video and saves the frames you pick as lossless PNG at
-  the video's own size. The video stays on your device; only the frames you approve are uploaded.
-- **One Gemini model, editing only:** `gemini-3.1-flash-image`. It replaces the background of each approved original
-  (one request per view, each from its own original). It is never asked for new angles. No other model is called.
-- **Nothing is charged before "Generate selected views".** No automatic retries; a timed-out request is shown as
-  "outcome unknown" and is not resent.
-- **Settings** (`server/.env`, restart after editing): `GEMINI_API_KEY`, `GEMINI_IMAGE_MODEL=gemini-3.1-flash-image`,
-  `GEMINI_IMAGE_SIZE` (1K, 2K or 4K; default 2K), `GEMINI_IMAGE_ASPECT_RATIO` (default 1:1),
-  `GEMINI_IMAGE_CONCURRENCY` (default 1), `GEMINI_IMAGE_MAX_OUTPUTS_PER_BATCH` (default 3). A wrong model, size or
-  ratio switches editing off with a message; nothing is substituted silently.
-- **Data:** tables `studio_projects`, `studio_sources` (originals, with video time and view label), `studio_batches`,
-  `studio_images` (edited results, with review state); files in `server/data/studio/<project>/`.
-- **Tests** (Gemini mocked, needs a throwaway database with "test" in its name):
-  `TEST_DATABASE_URL=postgres://... npm test -w server`.
-## Guided 3D (`/prepare`)
+  the video's own size. The video stays on your device; only the frames you choose are uploaded. Frame choice is
+  always manual ("+ Add frames from the video" adds more later).
+- **One generation call per image.** The original, supporting originals and selected inventory references are labeled inside one image-generation request. Reflection identification, product preservation and detail checks are instructions within that request, not separate analysis/inspection calls.
+- **Nothing is charged before you confirm.** Each dialog shows the images that will be sent (with their roles), the
+  call sequence and an estimate from Google's list price (not the bill). No automatic retries; a timed-out request is
+  shown as "outcome unknown" and is not resent.
+- **Review is manual.** Every result starts as "Needs review", without any automatic model approval. The
+  app does not measure sharpness, count stones or judge shine; compare each result with its originals and earlier
+  versions before approving. Output size (2K/4K) is not a quality measure.
 
-Photos → Prepare → Review references → Generate → Model. Cleanup and estimated views (Gemini) are optional and each
-needs a confirmation; only the images approved in the review step are sent to the 3D engine (one image: single-image
-endpoint, 2–4 images: multi-image endpoint, first image = front). Tables `products` and `product_refs` (schema
-version 6); files in `server/data/products/<product>/`. A downloaded GLB is checked (container, length, mesh
-geometry, no external resources) before a model is marked ready.
+## Database
+
+PostgreSQL database `jewelry_rendering` (login `jewelry_app`). It is **shared with 3D Model Generator**; each project
+uses only its own tables. Image Generator uses `studio_projects`, `studio_sources`, `studio_batches` and
+`studio_images`. Schema steps 1–13 are shared history (`schema_migrations`) and identical in both projects; later
+changes are tracked per project (`images_schema_migrations`).
+
+`npm run db:setup` rebuilds the database from scratch. It refuses while 3D Model Generator still has models stored in
+it, because resetting would delete them too.
+
+## Tests
+
+Gemini is mocked; no paid call is made. The database tests need a throwaway database with "test" in its name:
+`TEST_DATABASE_URL=postgres://... npm test -w server`. `server/test/separation.test.ts` checks that no 3D code is
+reachable from either entry point.
+
+## Inventory references (optional)
+
+A small local library of **unique concepts** from the inventory archive, used as labelled reference images next to
+the uploaded original. It does not train Gemini and never replaces the uploaded piece.
+
+```
+npm run inventory:import -- "D:\Stock.zip"                 # ~6 concepts per category, one per style (default)
+npm run inventory:import -- "D:\Stock.zip" --plan          # show the selection only
+npm run inventory:import -- "D:\Stock.zip" --product "NLR 11140"   # add one exact product in full
+npm run inventory:import -- "D:\Stock.zip" --all           # everything (reads ~39 GB of GLB data)
+npm run inventory:import -- --render-missing               # re-render after a recipe change
+```
+
+Local only, safe and resumable (rerun the same command after an interruption). Images are copied by content hash
+into `server/data/inventory`; GLBs stay in the archive (path, entry, sha256 recorded) unless `--copy-models`.
+GLBs are validated (Khronos glTF-Validator), inspected and rendered locally as neutral geometry views A/B/C on white.
+
+Use: open **Inventory** to confirm a product's files, approve examples and correct metadata. In a project, link the
+uploaded piece to its inventory product ("This is the same piece (confirm)"). The Generate dialog then shows the
+chosen references (at most `JEWELRY_REFERENCE_MAX_IMAGES`, one per concept), their roles and the estimated cost.
+Untick all references for an original-only edit of the same view, to compare the two.
+
+## Single-call generation (jewelry-edit-v15-showcase)
+
+Select frames and press **Generate**. The local preview shows the actual images and roles, framing, native output size and estimate. One view sends exactly one image-generation request. Three views send three requests. No analysis is required, no synthetic analysis is created, and the worker never schedules paid analysis, inspection or automatic retry.
+
+The target controls pose and geometry. Supporting originals and selected inventory images are attached as labeled evidence, not blended viewpoints or replacement designs. Without a separately verified reflection boundary the app does not cut or paint away the source; reflection removal is requested inside generation. This may still fail, so compare the result against its original before approving.
+
+The server rejects retired analysis/inspection actions with HTTP 410, even for old clients. Historical reports and outputs remain readable. On restart it stops unsubmitted historical text jobs without sending them; interrupted requests remain unknown. Explicit Regenerate is one new paid generation and keeps the earlier result.
+
+Nano Banana 2.1 Standard estimates show the image output price ($0.0504 at 2K). Inputs are additional. Other model estimates include inputs when priced, but exclude variable thinking/text output, taxes and exchange fees. One call is not a guaranteed ₹13–₹14 price or a guarantee of correct reflection removal/full-product focus. No paid generation was used to validate the implementation.

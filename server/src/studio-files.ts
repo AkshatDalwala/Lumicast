@@ -1,5 +1,4 @@
 // Image checks, JPG conversion and a small ZIP writer for AI studio images.
-import fs from "node:fs";
 import zlib from "node:zlib";
 import sharp from "sharp";
 
@@ -36,10 +35,7 @@ export async function checkImage(buf: Buffer): Promise<CheckedImage> {
   return { buffer: buf, mime: ext === "jpg" ? "image/jpeg" : `image/${ext}`, ext, width: meta.width, height: meta.height, background: { white: mean >= 247 && minPx >= 235, mean } };
 }
 
-export function writeAtomic(file: string, data: Buffer): void {
-  fs.writeFileSync(`${file}.part`, data);
-  fs.renameSync(`${file}.part`, file);
-}
+export { writeAtomic } from "./fsutil.ts";
 
 /** Real re-encode (white behind any transparency), not an extension rename. */
 export const toJpeg = (file: string) => sharp(file).flatten({ background: "#ffffff" }).jpeg({ quality: 92, chromaSubsampling: "4:4:4" }).toBuffer();

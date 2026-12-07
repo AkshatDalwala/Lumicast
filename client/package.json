@@ -1,15 +1,15 @@
 {
-  "name": "@lumicast/client",
+  "name": "@image-generator/client",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit -p . && vite build",
     "lint": "tsc --noEmit -p .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
   },
   "dependencies": {
-    "@google/model-viewer": "^4.1.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

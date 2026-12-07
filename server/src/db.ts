@@ -1,5 +1,8 @@
-// PostgreSQL database `jewelry_rendering` (login `jewelry_app`): one row per conversion.
-// Settings and credentials (Meshy key, AI model, daily limit) live in server/.env, not in the database.
+// PostgreSQL database `jewelry_rendering` (login `jewelry_app`). It is shared by two separate projects:
+// Image Generator (tables studio_*) and 3D Model Generator (tables conversions / products / product_refs).
+// Each project uses only its own tables.
+// Schema history: SHARED_MIGRATIONS (1-13, tracked in schema_migrations) is identical in both projects and must
+// never change. New changes go into OWN_MIGRATIONS, tracked per project in OWN_TABLE. Settings live in server/.env.
 // Create or reset it with `npm run db:setup`. Photos and model files are stored on disk in server/data.
 import pg from "pg";
 import { config } from "./config.ts";
@@ -12,11 +15,9 @@ if (!config.databaseUrl) {
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
 pool.on("error", (e) => console.error("[db]", e.message));
 
-export type Status = "submitting" | "queued" | "generating" | "saving" | "ready" | "failed" | "unknown";
-export const ACTIVE: Status[] = ["queued", "generating", "saving"];
 
-/** Schema version 1. Each entry runs once, in order, inside a transaction. */
-const MIGRATIONS: string[] = [
+/** Frozen schema history from before the split, identical in both projects. Do not edit or extend. */
+const SHARED_MIGRATIONS: string[] = [
   `
   CREATE TABLE conversions (
     id             uuid        PRIMARY KEY,
@@ -185,68 +186,218 @@ const MIGRATIONS: string[] = [
   // 11: the owner's own one-line description of the real piece (e.g. "one single row of emerald-cut stones"),
   //     given to the image editor so it knows what is product and what is floor reflection.
   `ALTER TABLE studio_projects ADD COLUMN facts text;`,
+  // 12: what exactly went to the image editor for each edited image, and which model version Google reported:
+  //     input = { sourceId, label, videoTime, width, height, mime, bytes, sha256, sent: "original-bytes" | ... }
+  `ALTER TABLE studio_images ADD COLUMN input jsonb, ADD COLUMN model_version text;`,
+  // 13: the two apps are separate. Image projects no longer link to 3D models at database level (the old
+  //     conversion_id values are kept, unused), and the 3D app no longer makes AI images: unfinished ones are closed.
+  `ALTER TABLE studio_projects DROP CONSTRAINT IF EXISTS studio_projects_conversion_id_fkey;
+   UPDATE product_refs SET status = 'failed', finished_at = now(),
+     error = 'AI preparation was removed from the 3D app. This image was not made.'
+   WHERE kind <> 'original' AND status IN ('waiting','generating','saving');`,
 ];
+
+/** This project's own schema changes. Each runs once, in order, in a transaction. Additive only. */
+const OWN_TABLE = "images_schema_migrations";
+const OWN_MIGRATIONS: string[] = [
+  // 1: inventory reference library (imported from an archive such as Stock.zip) and reference-assisted editing.
+  //    Originals are content-addressed (sha256); every archive location is kept; product links carry their evidence
+  //    and status (verified / suggested / unknown); derived renders record model hash and recipe.
+  `
+  CREATE TABLE inventory_imports (
+    id            uuid        PRIMARY KEY,
+    archive_key   text        NOT NULL,                 -- sha256(path | size | mtime): same archive = same key
+    archive_path  text        NOT NULL,
+    archive_size  bigint      NOT NULL,
+    archive_mtime timestamptz NOT NULL,
+    status        text        NOT NULL CHECK (status IN ('running','finished','aborted')),
+    options       jsonb       NOT NULL DEFAULT '{}',
+    counts        jsonb       NOT NULL DEFAULT '{}',
+    error         text,
+    started_at    timestamptz NOT NULL DEFAULT now(),
+    finished_at   timestamptz
+  );
+  CREATE INDEX inventory_imports_key ON inventory_imports (archive_key, started_at DESC);
+
+  CREATE TABLE inventory_products (
+    id              uuid        PRIMARY KEY,
+    product_code    text        NOT NULL UNIQUE,        -- normalised folder code, e.g. "NLR 11140-2.84-6.5"
+    design_code     text,                               -- leading letters + number, e.g. "NLR 11140" (hint)
+    category        text        NOT NULL DEFAULT 'unknown' CHECK (category IN ('ring','earring','bracelet','necklace','pendant','chain','other','unknown')),
+    category_source text        NOT NULL DEFAULT 'none' CHECK (category_source IN ('archive-folder','human','none')),
+    style           text,
+    folders         jsonb       NOT NULL DEFAULT '[]',  -- archive folders this code was found in
+    metadata        jsonb       NOT NULL DEFAULT '{}',
+    notes           text,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX inventory_products_category ON inventory_products (category, style);
+  CREATE INDEX inventory_products_design ON inventory_products (design_code);
+
+  CREATE TABLE inventory_assets (
+    id                   uuid        PRIMARY KEY,
+    sha256               text        NOT NULL UNIQUE,
+    kind                 text        NOT NULL CHECK (kind IN ('image','model')),
+    mime                 text        NOT NULL,
+    bytes                bigint      NOT NULL,
+    width                integer,
+    height               integer,
+    storage              text        NOT NULL CHECK (storage IN ('app','archive')),  -- archive: read from the archive entry
+    file                 text,                          -- path under data/inventory when storage = 'app'
+    thumb                text,
+    original_name        text,
+    status               text        NOT NULL DEFAULT 'ok' CHECK (status IN ('ok','unrenderable')),
+    analysis             jsonb,                         -- image: measured background; model: GLB inspection
+    validation           jsonb,                         -- model: Khronos glTF-Validator summary
+    capture_kind         text        NOT NULL DEFAULT 'unknown' CHECK (capture_kind IN ('unknown','photo','render')),
+    reflection           text        NOT NULL DEFAULT 'not-assessed' CHECK (reflection IN ('not-assessed','none-visible','present')),
+    reference_status     text        NOT NULL DEFAULT 'unreviewed' CHECK (reference_status IN ('unreviewed','approved','rejected')),
+    presentation_example boolean     NOT NULL DEFAULT false,
+    view_label           text,
+    notes                text,
+    created_at           timestamptz NOT NULL DEFAULT now(),
+    updated_at           timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX inventory_assets_kind ON inventory_assets (kind);
+
+  CREATE TABLE inventory_asset_sources (
+    archive_key  text        NOT NULL,
+    entry_path   text        NOT NULL,
+    asset_id     uuid        NOT NULL REFERENCES inventory_assets(id) ON DELETE CASCADE,
+    archive_path text        NOT NULL,
+    entry_size   bigint      NOT NULL,
+    entry_crc32  bigint      NOT NULL,
+    import_id    uuid        NOT NULL,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (archive_key, entry_path)
+  );
+  CREATE INDEX inventory_asset_sources_asset ON inventory_asset_sources (asset_id);
+
+  CREATE TABLE inventory_import_entries (
+    archive_key text        NOT NULL,
+    entry_path  text        NOT NULL,
+    import_id   uuid        NOT NULL,
+    status      text        NOT NULL CHECK (status IN ('imported','duplicate','skipped','rejected','failed')),
+    kind        text,
+    reason      text,
+    asset_id    uuid,
+    bytes       bigint,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (archive_key, entry_path)
+  );
+
+  CREATE TABLE inventory_links (
+    product_id uuid        NOT NULL REFERENCES inventory_products(id) ON DELETE CASCADE,
+    asset_id   uuid        NOT NULL REFERENCES inventory_assets(id) ON DELETE CASCADE,
+    status     text        NOT NULL CHECK (status IN ('verified','suggested','unknown','rejected')),
+    evidence   jsonb       NOT NULL DEFAULT '[]',       -- [{ source: archive-folder | model-naming | human, detail }]
+    metal_hint text,                                    -- from the file name (W / Y / R): a hint only
+    view_hint  text,
+    set_by     text        NOT NULL DEFAULT 'import',
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (product_id, asset_id)
+  );
+  CREATE INDEX inventory_links_asset ON inventory_links (asset_id);
+
+  CREATE TABLE inventory_renders (
+    id               uuid        PRIMARY KEY,
+    model_id         uuid        NOT NULL REFERENCES inventory_assets(id) ON DELETE CASCADE,
+    model_sha256     text        NOT NULL,
+    recipe_key       text        NOT NULL,
+    view             text        NOT NULL,
+    mode             text        NOT NULL CHECK (mode IN ('neutral','material')),
+    appearance       text        NOT NULL CHECK (appearance IN ('geometry-reference','base-colour-preview')),
+    recipe           jsonb       NOT NULL,
+    renderer_version text        NOT NULL,
+    width            integer     NOT NULL,
+    height           integer     NOT NULL,
+    file             text        NOT NULL,
+    thumb            text        NOT NULL,
+    sha256           text        NOT NULL,
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (model_id, recipe_key)
+  );
+
+  CREATE TABLE inventory_tags (
+    id         uuid        PRIMARY KEY,
+    product_id uuid        REFERENCES inventory_products(id) ON DELETE CASCADE,
+    asset_id   uuid        REFERENCES inventory_assets(id) ON DELETE CASCADE,
+    tag        text        NOT NULL,
+    source     text        NOT NULL CHECK (source IN ('product-metadata','human','model-naming','machine-suggestion')),
+    detail     text,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE UNIQUE INDEX inventory_tags_unique ON inventory_tags (coalesce(product_id::text, ''), coalesce(asset_id::text, ''), tag, source);
+
+  -- The inventory product an image project shows (set by a person): { productId, confirmedAt, metal }.
+  ALTER TABLE studio_projects ADD COLUMN inventory jsonb;
+  -- References sent with an edit: { mode: original-only | reference-assisted, note, refs: [{ kind, id, role, ... }] }.
+  ALTER TABLE studio_images ADD COLUMN reference_set jsonb;
+  `,
+  // 2: a hand-made crop is stored as a NEW original (lossless) next to the one it came from, which stays unchanged:
+  //    crop = { of: source id, left, top, width, height } in the parent's pixels.
+  `ALTER TABLE studio_sources ADD COLUMN crop jsonb;`,
+  // 3: analyze-first workflow. Stage A: one evidence analysis per target (same model, text answer), kept forever.
+  //    Generation refers to the analysis it used; Stage C inspection (a model self-check, never an approval) is stored
+  //    with the image. override = the person chose to generate despite an UNCERTAIN / INSUFFICIENT_SOURCE analysis.
+  `CREATE TABLE studio_analyses (
+    id              uuid        PRIMARY KEY,
+    project_id      uuid        NOT NULL REFERENCES studio_projects(id) ON DELETE CASCADE,
+    source_id       uuid        NOT NULL,
+    request_key     text        NOT NULL UNIQUE,
+    supporting_ids  jsonb       NOT NULL DEFAULT '[]',
+    reference_set   jsonb,
+    model           text        NOT NULL,
+    model_version   text,
+    prompt_version  text        NOT NULL,
+    status          text        NOT NULL CHECK (status IN ('waiting','analyzing','ready','invalid','failed','rejected','unknown')),
+    final_status    text        CHECK (final_status IN ('READY','UNCERTAIN','INSUFFICIENT_SOURCE')),
+    effective_status text       CHECK (effective_status IN ('READY','UNCERTAIN','INSUFFICIENT_SOURCE')),
+    report          jsonb,
+    problems        jsonb,
+    raw_text        text,
+    input           jsonb,
+    usage           jsonb,
+    est_cost_usd    numeric(10,4),
+    response_id     text,
+    error           text,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    finished_at     timestamptz
+  );
+  CREATE INDEX studio_analyses_project ON studio_analyses (project_id, source_id, created_at DESC);
+  ALTER TABLE studio_images ADD COLUMN analysis_id uuid, ADD COLUMN override boolean NOT NULL DEFAULT false,
+    ADD COLUMN inspect_after boolean NOT NULL DEFAULT false, ADD COLUMN inspection jsonb;`,
+  // 4: one "Generate" = analyze the selected views, then generate from those whose analysis allows it.
+  `ALTER TABLE studio_analyses ADD COLUMN then_generate jsonb;`,
+];
+
+async function apply(c: pg.PoolClient, table: string, list: string[]): Promise<void> {
+  await c.query(`CREATE TABLE IF NOT EXISTS ${table} (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);
+  const { rows } = await c.query<{ v: number | null }>(`SELECT max(version) AS v FROM ${table}`);
+  for (let v = (rows[0].v ?? 0) + 1; v <= list.length; v++) {
+    await c.query("BEGIN");
+    try {
+      await c.query(list[v - 1]);
+      await c.query(`INSERT INTO ${table} (version) VALUES ($1)`, [v]);
+      await c.query("COMMIT");
+      console.log(`[db] applied ${table} version ${v}`);
+    } catch (e) {
+      await c.query("ROLLBACK");
+      throw e;
+    }
+  }
+}
 
 export async function migrate(): Promise<void> {
   const c = await pool.connect();
   try {
-    await c.query("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())");
-    const { rows } = await c.query<{ v: number | null }>("SELECT max(version) AS v FROM schema_migrations");
-    for (let v = (rows[0].v ?? 0) + 1; v <= MIGRATIONS.length; v++) {
-      await c.query("BEGIN");
-      try {
-        await c.query(MIGRATIONS[v - 1]);
-        await c.query("INSERT INTO schema_migrations (version) VALUES ($1)", [v]);
-        await c.query("COMMIT");
-        console.log(`[db] applied schema version ${v}`);
-      } catch (e) {
-        await c.query("ROLLBACK");
-        throw e;
-      }
-    }
+    // Both projects run this on start: a lock makes the second one wait instead of applying the same step twice.
+    await c.query("SELECT pg_advisory_lock(4420443)");
+    await apply(c, "schema_migrations", SHARED_MIGRATIONS);
+    await apply(c, OWN_TABLE, OWN_MIGRATIONS);
   } finally {
+    await c.query("SELECT pg_advisory_unlock(4420443)").catch(() => {});
     c.release();
   }
 }
-
-export interface ConversionRow {
-  id: string;
-  name: string;
-  status: Status;
-  image_count: number;
-  inputs: string[];
-  options: { detail: "standard" | "high"; aiModel: string };
-  progress: number;
-  queue_position: number | null;
-  meshy_task_id: string | null;
-  meshy_endpoint: string | null;
-  credits: number | null;
-  error: string | null;
-  files: Record<string, string>;
-  files_pending: boolean;
-  product_id: string | null;
-  created_at: Date;
-  updated_at: Date;
-  finished_at: Date | null;
-}
-
-const COLUMNS = new Set(["name", "status", "progress", "queue_position", "meshy_task_id", "meshy_endpoint", "credits", "error", "files", "files_pending", "finished_at"]);
-
-export async function getConversion(id: string): Promise<ConversionRow | undefined> {
-  const { rows } = await pool.query<ConversionRow>("SELECT * FROM conversions WHERE id = $1", [id]);
-  return rows[0];
-}
-
-/** Updates the given columns of one conversion and stamps updated_at. */
-export async function updateConversion(id: string, patch: Partial<Pick<ConversionRow, "name" | "status" | "progress" | "queue_position" | "meshy_task_id" | "meshy_endpoint" | "credits" | "error" | "files" | "files_pending" | "finished_at">>): Promise<void> {
-  const entries = Object.entries(patch).filter(([k]) => COLUMNS.has(k));
-  const sets = entries.map(([k], i) => `${k} = $${i + 2}`);
-  const values = entries.map(([k, v]) => (k === "files" ? JSON.stringify(v) : v));
-  await pool.query(`UPDATE conversions SET ${[...sets, "updated_at = now()"].join(", ")} WHERE id = $1`, [id, ...values]);
-}
-
-export const settings = {
-  meshyKey: () => config.meshyApiKey,
-  aiModel: () => config.meshyAiModel,
-  dailyLimit: () => config.dailyLimit,
-};
