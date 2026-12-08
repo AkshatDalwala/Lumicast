@@ -91,6 +91,11 @@ function sendStored(res: Response, rel: string | null, type?: string) {
   res.sendFile(f, { maxAge: "7d", immutable: true });
 }
 
+inventoryRoutes.get("/cut-guides/:key", (req, res) => {
+  if (!/^[a-f0-9]{64}$/.test(req.params.key)) return res.sendStatus(404);
+  sendStored(res, `cut-guides/${req.params.key}.jpg`, "image/jpeg");
+});
+
 inventoryRoutes.get("/assets/:id/thumb", async (req, res) => {
   const { rows: [a] } = UUID.test(req.params.id) ? await pool.query("SELECT thumb FROM inventory_assets WHERE id = $1", [req.params.id]) : { rows: [] };
   sendStored(res, a?.thumb ?? null);

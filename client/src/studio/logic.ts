@@ -99,7 +99,7 @@ export const needsAttention = (img: Img) => checksOf(img).filter((c) => c.tone =
 /** Runs with at least one approved image: each can be downloaded as one ZIP. */
 export const approvedRuns = (batches: Batch[]) => batches.map((b) => ({ id: b.id, createdAt: b.createdAt, count: b.views.filter((v) => [v.current, ...v.earlier].some((i) => i.status === "ready" && i.review === "approved")).length })).filter((b) => b.count > 0);
 
-const ROLE: Record<string, string> = { "verified-photo": "Same product, photo", "verified-glb-render": "Same product, 3D render", "neutral-geometry": "Same product, geometry", "similar-construction": "Similar product", "finish-example": "Style only" };
+const ROLE: Record<string, string> = { "diamond-cut": "Diamond cut example", "verified-photo": "Same product, photo", "verified-glb-render": "Same product, 3D render", "neutral-geometry": "Same product, geometry", "similar-construction": "Similar product", "finish-example": "Style only" };
 export const roleName = (r: string) => ROLE[r] ?? r.replace(/-/g, " ");
 export const partName = (p: SentPart) => (p.role === "target" ? "Frame" : p.role === "supporting" ? "Other view" : p.role === "mask" ? "Reflection map" : p.role === "generated" ? "Result" : p.role === "crop" ? "Close-up" : roleName(p.refRole ?? ""));
 

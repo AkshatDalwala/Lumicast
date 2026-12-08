@@ -10,18 +10,20 @@
 //    background (a reflective black-background picture is never offered as the finished look).
 //  - Nothing is forced: no suitable reference means the original-only edit, and the reason is recorded.
 //  - Only raster images are ever returned (photos and local renders); never a GLB.
+import { diamondGuide } from "./diamond-guide.ts";
 import crypto from "node:crypto";
 import { pool } from "./db.ts";
 import { inventory, type InventoryCategory } from "./inventory-config.ts";
 import type { Category } from "./studio-prompts.ts";
 
-export type RefRole = "verified-photo" | "verified-glb-render" | "similar-construction" | "finish-example" | "neutral-geometry";
+export type RefRole = "verified-photo" | "verified-glb-render" | "similar-construction" | "finish-example" | "neutral-geometry" | "diamond-cut";
 
 export const ROLE_TITLE: Record<RefRole, string> = {
   "verified-photo": "VERIFIED SAME-PRODUCT PHOTO",
   "verified-glb-render": "VERIFIED SAME-PRODUCT GLB RENDER",
   "similar-construction": "SIMILAR PRODUCT, NOT AN EXACT MATCH - CONSTRUCTION EXAMPLE",
   "finish-example": "STYLE REFERENCE ONLY, NOT THIS PRODUCT - PRESENTATION EXAMPLE",
+  "diamond-cut": "LOOSE DIAMOND CUT EXAMPLE",
   "neutral-geometry": "NEUTRAL GEOMETRY REFERENCE",
 };
 const ROLE_RULE: Record<RefRole, string> = {
@@ -29,6 +31,7 @@ const ROLE_RULE: Record<RefRole, string> = {
   "verified-glb-render": "Shows geometry from a model whose association with the target product is verified. It may contain modeling or material differences and is supporting evidence, not an automatic override.",
   "similar-construction": "Helps interpret a component type. It must not supply replacement geometry, clasps, links, settings or patterns.",
   "finish-example": "Defines background, lighting and presentation only. It must not supply geometry, clasps, links, settings, patterns, metal color or stone color.",
+  "diamond-cut": "Use as an optical example only where IMAGE T shows that cut. Preserve the source stone outline, colors, facet pattern and setting.",
   "neutral-geometry": "Shows shape and structure. Its neutral material must not transfer to the output.",
 };
 
@@ -79,7 +82,7 @@ interface Row {
 }
 
 /** All references that could be used for this project (best first), and the chosen set (≤ max, one per concept). */
-export async function proposeReferences(project: { category: Category; inventory: ProjectInventory | null }, max = inventory.maxReferences): Promise<ReferenceSet & { candidates: RefPick[] }> {
+export async function proposeReferences(project: { name?: string; category: Category; inventory: ProjectInventory | null }, max = inventory.maxReferences): Promise<ReferenceSet & { candidates: RefPick[] }> {
   const cands: RefPick[] = [];
   const reasons: string[] = [];
   const inv = project.inventory;
@@ -90,8 +93,8 @@ export async function proposeReferences(project: { category: Category; inventory
   if (linked) {
     const { rows } = await pool.query<Row>(`
       SELECT a.*, p.id AS product_id, p.product_code, p.design_code, p.style, p.category, l.status, l.metal_hint, l.view_hint
-      FROM inventory_links l JOIN inventory_assets a ON a.id = l.asset_id JOIN inventory_products p ON p.id = l.product_id
-      WHERE l.product_id = $1 AND l.status = 'verified' AND a.reference_status <> 'rejected'
+      FROM inventory_links l JOIN active_inventory_assets a ON a.id = l.asset_id JOIN active_inventory_products p ON p.id = l.product_id
+      WHERE NOT (p.metadata ? 'diamondCut') AND l.product_id = $1 AND l.status = 'verified' AND a.reference_status <> 'rejected'
       ORDER BY a.kind, l.view_hint NULLS LAST, a.created_at`, [linked]);
     if (!rows.length) reasons.push("the linked product has no verified inventory files");
     const metalRank = (m: string | null) => (inv!.metal && m === inv!.metal ? 0 : m === "white" ? 1 : 2);
@@ -123,10 +126,10 @@ export async function proposeReferences(project: { category: Category; inventory
   const target = toInventoryCategory(project.category);
   const { rows: similar } = await pool.query<Row>(`
     SELECT a.*, p.id AS product_id, p.product_code, p.design_code, p.style, p.category, l.status, l.metal_hint, l.view_hint
-    FROM inventory_assets a JOIN inventory_links l ON l.asset_id = a.id AND l.status IN ('verified','suggested') JOIN inventory_products p ON p.id = l.product_id
-    WHERE a.kind = 'image' AND a.reference_status = 'approved' AND NOT a.presentation_example AND p.category = $1 AND ($2::uuid IS NULL OR p.id <> $2)
-    ORDER BY p.style NULLS LAST, a.created_at LIMIT 200`, [target, linked]);
-  const linkedDesign = linked ? (await pool.query<{ design_code: string | null }>("SELECT design_code FROM inventory_products WHERE id = $1", [linked])).rows[0]?.design_code : null;
+    FROM active_inventory_assets a JOIN inventory_links l ON l.asset_id = a.id AND l.status IN ('verified','suggested') JOIN active_inventory_products p ON p.id = l.product_id
+    WHERE a.kind = 'image' AND a.reference_status = 'approved' AND NOT a.presentation_example AND NOT (p.metadata ? 'diamondCut') AND (p.category = $1 OR upper(trim($3)) = upper(p.product_code)) AND ($2::uuid IS NULL OR p.id <> $2)
+    ORDER BY (upper(trim($3)) = upper(p.product_code)) DESC, (p.style = 'BC' AND $1 = 'bracelet') DESC, p.style NULLS LAST, a.created_at, a.id LIMIT 200`, [target, linked, project.name ?? ""]);
+  const linkedDesign = linked ? (await pool.query<{ design_code: string | null }>("SELECT design_code FROM active_inventory_products WHERE id = $1", [linked])).rows[0]?.design_code : null;
   for (const a of similar) {
     if (linkedDesign && a.design_code === linkedDesign) continue; // a size/carat variant of the same design is not "similar"
     cands.push({
@@ -139,7 +142,7 @@ export async function proposeReferences(project: { category: Category; inventory
   // Finish/presentation examples: approved, flagged by a person, measured white background.
   const { rows: finish } = await pool.query<Row>(`
     SELECT a.*, NULL::uuid AS product_id, NULL AS product_code, NULL AS design_code, NULL AS style, '' AS category, '' AS status, NULL AS metal_hint, NULL AS view_hint
-    FROM inventory_assets a WHERE a.kind = 'image' AND a.presentation_example AND a.reference_status = 'approved' AND (a.analysis->>'whiteBackground')::boolean IS TRUE
+    FROM active_inventory_assets a WHERE a.kind = 'image' AND a.presentation_example AND a.reference_status = 'approved' AND (a.analysis->>'whiteBackground')::boolean IS TRUE
     ORDER BY a.updated_at DESC LIMIT 20`);
   for (const a of finish) {
     cands.push({
@@ -149,13 +152,30 @@ export async function proposeReferences(project: { category: Category; inventory
     });
   }
 
-  const picked = choose(cands, max);
+  const { rows: cuts } = await pool.query<Row>(`
+    SELECT DISTINCT ON (a.id) a.*, p.style, p.product_code
+    FROM active_inventory_assets a JOIN inventory_links l ON l.asset_id = a.id
+    JOIN active_inventory_products p ON p.id = l.product_id
+    WHERE p.metadata ? 'diamondCut' AND l.status <> 'rejected' AND a.reference_status = 'approved'
+    ORDER BY a.id, p.product_code`);
+  for (const a of cuts.sort((a,b) => a.product_code.localeCompare(b.product_code))) cands.push({
+    kind: "asset", id: a.id, role: "diamond-cut", productCode: a.product_code, file: a.file!, mime: a.mime,
+    sha256: a.sha256, thumbUrl: `/api/inventory/assets/${a.id}/thumb`, description: a.style ?? "Loose diamond",
+    concept: `cut:${a.id}`, dhash: a.analysis?.dhash ?? null,
+  });
+  const guide = max > 0 ? await diamondGuide(cands.filter(c => c.role === "diamond-cut")) : undefined;
+  const automatic = cands.filter(c => c.role !== "diamond-cut");
+  if (guide) {
+    cands.unshift(guide);
+    automatic.push(guide);
+  }
+  const picked = choose(automatic, max, { ...ROLE_CAP, "diamond-cut": 1 });
   if (!picked.length) {
     if (max > 0) {
       const { rows: [lib] } = await pool.query<{ approved: number; examples: number }>(`SELECT
-          count(*) FILTER (WHERE a.reference_status = 'approved' AND NOT a.presentation_example AND p.category = $1)::int AS approved,
+          count(*) FILTER (WHERE a.reference_status = 'approved' AND NOT a.presentation_example AND NOT (p.metadata ? 'diamondCut') AND p.category = $1)::int AS approved,
           count(DISTINCT a.id) FILTER (WHERE a.presentation_example AND a.reference_status = 'approved' AND (a.analysis->>'whiteBackground')::boolean IS TRUE)::int AS examples
-        FROM inventory_assets a LEFT JOIN inventory_links l ON l.asset_id = a.id LEFT JOIN inventory_products p ON p.id = l.product_id WHERE a.kind = 'image'`, [target]);
+        FROM active_inventory_assets a LEFT JOIN inventory_links l ON l.asset_id = a.id LEFT JOIN active_inventory_products p ON p.id = l.product_id WHERE a.kind = 'image'`, [target]);
       if (!lib.approved) reasons.push(`no ${target} image in the inventory is approved as a similar-product reference`);
       if (!lib.examples) reasons.push("no white-background image is approved as a presentation (style) example");
     }
@@ -166,8 +186,8 @@ export async function proposeReferences(project: { category: Category; inventory
 }
 
 /** Per-role caps and one-per-concept, in priority order. */
-const ROLE_CAP: Record<RefRole, number> = { "verified-photo": 2, "verified-glb-render": 1, "neutral-geometry": 1, "similar-construction": 1, "finish-example": 1 };
-const PRIORITY: RefRole[] = ["verified-photo", "verified-glb-render", "neutral-geometry", "similar-construction", "finish-example"];
+const ROLE_CAP: Record<RefRole, number> = { "verified-photo": 2, "verified-glb-render": 1, "neutral-geometry": 1, "similar-construction": 1, "finish-example": 1, "diamond-cut": 0 };
+const PRIORITY: RefRole[] = ["verified-photo", "diamond-cut", "verified-glb-render", "neutral-geometry", "similar-construction", "finish-example"];
 
 export function choose(cands: RefPick[], max: number, cap: Partial<Record<RefRole, number>> = ROLE_CAP): RefPick[] {
   const out: RefPick[] = [];
@@ -191,21 +211,21 @@ export function choose(cands: RefPick[], max: number, cap: Partial<Record<RefRol
 export function pickChosen(all: RefPick[], ids: string[], max: number): RefPick[] {
   const byId = new Map(all.map((c) => [c.id, c]));
   const want = [...new Set(ids)].map((id) => byId.get(id)).filter((c): c is RefPick => !!c);
-  return choose(want, max, { "verified-photo": max, "verified-glb-render": 1, "neutral-geometry": 1, "similar-construction": max, "finish-example": 1 });
+  return choose(want, max, { "verified-photo": max, "verified-glb-render": 1, "neutral-geometry": 1, "similar-construction": max, "finish-example": 1, "diamond-cut": 1 });
 }
 
 // ---- library queries ---------------------------------------------------------------------------------------
 
 export async function summary() {
   const [{ rows: [c] }, { rows: imports }] = await Promise.all([
-    pool.query(`SELECT (SELECT count(*)::int FROM inventory_products) AS products,
-      (SELECT count(*)::int FROM inventory_assets WHERE kind = 'image') AS images,
-      (SELECT count(*)::int FROM inventory_assets WHERE kind = 'model') AS models,
-      (SELECT count(*)::int FROM inventory_assets WHERE kind = 'model' AND status = 'unrenderable') AS unrenderable,
-      (SELECT count(*)::int FROM inventory_renders) AS renders,
-      (SELECT count(*)::int FROM inventory_links WHERE status = 'verified') AS verified_links,
-      (SELECT count(*)::int FROM inventory_links WHERE status = 'suggested') AS suggested_links,
-      (SELECT count(*)::int FROM inventory_assets WHERE reference_status = 'approved') AS approved`),
+    pool.query(`SELECT (SELECT count(*)::int FROM active_inventory_products) AS products,
+      (SELECT count(*)::int FROM active_inventory_assets WHERE kind = 'image') AS images,
+      (SELECT count(*)::int FROM active_inventory_assets WHERE kind = 'model') AS models,
+      (SELECT count(*)::int FROM active_inventory_assets WHERE kind = 'model' AND status = 'unrenderable') AS unrenderable,
+      (SELECT count(*)::int FROM inventory_renders r JOIN active_inventory_assets a ON a.id = r.model_id) AS renders,
+      (SELECT count(*)::int FROM inventory_links l JOIN active_inventory_products p ON p.id=l.product_id JOIN active_inventory_assets a ON a.id=l.asset_id WHERE l.status = 'verified') AS verified_links,
+      (SELECT count(*)::int FROM inventory_links l JOIN active_inventory_products p ON p.id=l.product_id JOIN active_inventory_assets a ON a.id=l.asset_id WHERE l.status = 'suggested') AS suggested_links,
+      (SELECT count(*)::int FROM active_inventory_assets WHERE reference_status = 'approved') AS approved`),
     pool.query("SELECT id, archive_path, status, counts, error, started_at, finished_at FROM inventory_imports ORDER BY started_at DESC LIMIT 5"),
   ]);
   return { ...c, maxReferences: inventory.maxReferences, modelsAppUrl: inventory.modelsAppUrl, imports };
@@ -218,10 +238,10 @@ export async function listProducts(o: { q?: string; category?: string; limit?: n
       count(*) FILTER (WHERE a.kind = 'image')::int AS images, count(*) FILTER (WHERE a.kind = 'model')::int AS models,
       count(*) FILTER (WHERE l.status = 'verified')::int AS verified, count(*) FILTER (WHERE l.status = 'suggested')::int AS suggested,
       (array_agg(a.id ORDER BY a.kind DESC, a.created_at) FILTER (WHERE a.thumb IS NOT NULL))[1] AS thumb_asset
-    FROM inventory_products p LEFT JOIN inventory_links l ON l.product_id = p.id LEFT JOIN inventory_assets a ON a.id = l.asset_id
+    FROM active_inventory_products p LEFT JOIN inventory_links l ON l.product_id = p.id LEFT JOIN active_inventory_assets a ON a.id = l.asset_id
     WHERE ($1 = '' OR replace(p.product_code, ' ', '') ILIKE '%' || replace($1, ' ', '') || '%' OR p.style ILIKE '%' || $1 || '%')
       AND ($2 = '' OR p.category = $2)
-    GROUP BY p.id ORDER BY p.category, p.style NULLS LAST, p.product_code LIMIT $3`, [q, o.category ?? "", Math.min(500, o.limit ?? 200)]);
+    GROUP BY p.id, p.product_code, p.design_code, p.category, p.category_source, p.style ORDER BY p.category, p.style NULLS LAST, p.product_code LIMIT $3`, [q, o.category ?? "", Math.min(500, o.limit ?? 200)]);
   return rows.map((r) => ({ ...r, thumbUrl: r.thumb_asset ? `/api/inventory/assets/${r.thumb_asset}/thumb` : null }));
 }
 

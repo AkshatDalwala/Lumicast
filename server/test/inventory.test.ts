@@ -19,7 +19,6 @@ process.env.GEMINI_IMAGE_MODEL = "gemini-3-pro-image";
 process.env.GEMINI_IMAGE_SIZE = "2K";
 process.env.GEMINI_IMAGE_ASPECT_RATIO = "1:1";
 process.env.GEMINI_PRICE_PER_IMAGE_USD = "";
-process.env.GEMINI_DAILY_IMAGE_LIMIT = "10000";
 process.env.JEWELRY_REFERENCE_MAX_IMAGES = "3";
 process.env.INVENTORY_WORKERS = "2";
 

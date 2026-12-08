@@ -44,11 +44,6 @@ export function geminiStatus(): { ready: boolean; reason: string | null } {
   return { ready: true, reason: null };
 }
 
-export async function imagesToday(): Promise<number> {
-  const { rows } = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM studio_images WHERE created_at > now() - interval '24 hours'");
-  return rows[0].n;
-}
-
 // ---- rows -------------------------------------------------------------------------------------------
 
 /** conversion_id is a leftover from when image projects could come from a 3D model: kept in the database, unused. */
@@ -365,8 +360,6 @@ export async function createBatch(projectId: string, requestKey: string, setting
     }
     const running = await c.query("SELECT 1 FROM studio_images i JOIN studio_batches b ON b.id = i.batch_id WHERE b.project_id = $1 AND i.status = ANY($2) LIMIT 1", [projectId, ACTIVE]);
     if (running.rowCount) throw new StudioError("Images for this project are still being generated. Wait for them to finish.", 409);
-    const used = (await c.query<{ n: number }>("SELECT count(*)::int AS n FROM studio_images WHERE created_at > now() - interval '24 hours'")).rows[0].n;
-    if (used + views.length > gemini.dailyLimit) throw new StudioError(`The daily limit of ${gemini.dailyLimit} studio images would be passed (${used} used). Try again later.`, 429);
     const p = (await c.query<ProjectRow>("SELECT * FROM studio_projects WHERE id = $1", [projectId])).rows[0];
     const src = (await c.query<SourceRow>("SELECT * FROM studio_sources WHERE project_id = $1 ORDER BY position", [projectId])).rows;
     if (!src.length) throw new StudioError("Add at least one photo first.", 400);
@@ -394,7 +387,7 @@ export async function createBatch(projectId: string, requestKey: string, setting
 
 /** The single automatic retry, only when the person opted in before sending: a first attempt whose local outline check
  *  failed gets one more attempt with the same inputs. Never for a retry or a manual regeneration, never more than one,
- *  within the daily limit. The failed image is kept and labelled; nothing is approved automatically. */
+ *  The failed image is kept and labelled; nothing is approved automatically. */
 async function retryOnMismatch(img: ImageRow, set: EditSettings): Promise<void> {
   if (!set.retryOnMismatch || img.attempt !== 1) return;
   const { rows: [saved] } = await pool.query<ImageRow>("SELECT * FROM studio_images WHERE id = $1", [img.id]);
@@ -418,12 +411,12 @@ export async function regenerate(imageId: string): Promise<{ projectId: string }
   if (!img) throw new StudioError("Image not found.", 404);
   const active = await pool.query("SELECT 1 FROM studio_images WHERE batch_id = $1 AND view = $2 AND status = ANY($3)", [img.batch_id, img.view, ACTIVE]);
   if (active.rowCount) throw new StudioError("This view is already being generated.", 409);
-  if ((await imagesToday()) + 1 > gemini.dailyLimit) throw new StudioError(`The daily limit of ${gemini.dailyLimit} studio images is reached.`, 429);
   const { rows: [{ a }] } = await pool.query<{ a: number }>("SELECT max(attempt)::int AS a FROM studio_images WHERE batch_id = $1 AND view = $2", [img.batch_id, img.view]);
-  // Same inputs as the attempt being repeated: the same references (or none), so versions stay comparable.
-  // Same inputs as the attempt being repeated: the same analysis, originals and references, so versions stay comparable.
+  // New edit attempts use the current automatic inventory, including category corrections.
+  const project = await getProjectRow(img.project_id);
+  const referenceSet = isShot(img.view) && project ? await referencesFor(project, "auto") : img.reference_set;
   await pool.query("INSERT INTO studio_images (id, batch_id, view, attempt, status, model, prompt_version, reference_set, analysis_id, override, inspect_after) VALUES ($1,$2,$3,$4,'waiting',$5,$6,$7,$8,$9,$10)",
-    [crypto.randomUUID(), img.batch_id, img.view, a + 1, gemini.model, isShot(img.view) ? EDIT_PROMPT_VERSION : PROMPT_VERSION, img.reference_set ? JSON.stringify(img.reference_set) : null, null, false, false]);
+    [crypto.randomUUID(), img.batch_id, img.view, a + 1, gemini.model, isShot(img.view) ? EDIT_PROMPT_VERSION : PROMPT_VERSION, referenceSet ? JSON.stringify(referenceSet) : null, null, false, false]);
   await pool.query("UPDATE studio_projects SET updated_at = now() WHERE id = $1", [img.project_id]);
   kick();
   return { projectId: img.project_id };

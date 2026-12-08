@@ -6,8 +6,8 @@ import { Badge, Dialog, Drawer, msg, Segmented, useToast } from "../components/u
 import { Link } from "../router.tsx";
 import { captureFrame } from "../videoFrames.ts";
 import { newKey, sendFiles, VIDEO_PICKER } from "./common.ts";
-import { clock, cost, partName, roleName, type Tone } from "./logic.ts";
-import type { Analysis, Framing, Img, InspectionPreview, Project, RefProposal, RefSet, RunPreview, SentPart, Source, StudioConfig } from "./types.ts";
+import { clock, cost, partName, type Tone } from "./logic.ts";
+import type { Analysis, Framing, Img, InspectionPreview, Project, RefSet, RunPreview, SentPart, Source, StudioConfig } from "./types.ts";
 
 const rateOf = (p: Project) => p.spend?.inrPerUsd;
 export const partUrl = (p: SentPart, sources: Source[], refs?: RefSet | null) => (p.sourceId ? sources.find((s) => s.id === p.sourceId)?.url : refs?.refs.find((r) => r.id === p.refId)?.thumbUrl);
@@ -32,24 +32,20 @@ function PaidFooter({ total, note, label, disabled, onClose, onSend }: { total: 
 export function RunDialog({ project, cfg, targets, onClose, onDone }: { project: Project; cfg: StudioConfig | null; targets: Source[]; onClose: () => void; onDone: (p: Project) => void }) {
   const [size, setSize] = useState(cfg?.imageSize ?? "2K");
   const [framing, setFraming] = useState<Framing>(cfg?.defaultFraming ?? "tight");
-  const [refs, setRefs] = useState<RefProposal | null>(null);
-  const [useRefs, setUseRefs] = useState<string[] | null>(null);
   const [preview, setPreview] = useState<RunPreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const key = useRef(newKey());
   const rate = rateOf(project), n = targets.length;
   const ids = targets.map((t) => t.id);
-  const body = { sourceIds: ids, references: useRefs === null ? "auto" : useRefs.length ? useRefs : "none", size, framing };
-  useEffect(() => { api.get<RefProposal>(`/api/studio/projects/${project.id}/references`).then(setRefs).catch(() => setRefs(null)); }, [project.id]);
+  const body = { sourceIds: ids, references: "auto", size, framing };
   useEffect(() => {
     let live = true;
     setPreview(null); setErr(null);
     api.send<RunPreview>("POST", `/api/studio/projects/${project.id}/run-preview`, body).then((p) => { if (live) setPreview(p); }).catch((e) => { if (live) setErr(msg(e, "The requests could not be prepared.")); });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id, ids.join(), (useRefs ?? ["auto"]).join(), size, framing]);
-  const chosen = useRefs ?? refs?.proposed.map((r) => r.id) ?? [];
+  }, [project.id, ids.join(), size, framing]);
   const send = async () => {
     setSending(true);
     try { onDone(await api.send<Project>("POST", `/api/studio/projects/${project.id}/runs`, { requestKey: key.current, ...body })); }
@@ -68,14 +64,6 @@ export function RunDialog({ project, cfg, targets, onClose, onDone }: { project:
         <div className="row"><b>Framing</b><Segmented<Framing> label="Framing" value={framing} options={[{ id: "tight", label: "Tight", title: "The piece fills the image, catalog style" }, { id: "preserve", label: "As in frame", title: "Keep the original space around the piece" }]} onChange={setFraming} /></div>
         <p className="fine">One generation call per image. Reflection identification and detail checks are instructed within that request; there is no separate paid analysis, self-check or automatic retry. Compare the result before approving.</p>
       </div>
-      {refs && refs.candidates.length > 0 && (
-        <section><h3>Inventory references <small>up to {refs.max}</small></h3>
-          <div className="refs">{refs.candidates.map((r) => {
-            const on = chosen.includes(r.id);
-            return <button key={r.id} type="button" aria-pressed={on} title={r.description} onClick={() => setUseRefs(on ? chosen.filter((x) => x !== r.id) : [...chosen, r.id].slice(0, refs.max))}><img src={r.thumbUrl} alt="" /><small>{roleName(r.role)}</small>{on && <i><Icon name="check" size={13} /></i>}</button>;
-          })}</div>
-        </section>
-      )}
       {err && <p className="note err" role="alert">{err}</p>}
       {preview && (
         <details className="more"><summary>What is sent</summary>

@@ -370,6 +370,11 @@ const OWN_MIGRATIONS: string[] = [
     ADD COLUMN inspect_after boolean NOT NULL DEFAULT false, ADD COLUMN inspection jsonb;`,
   // 4: one "Generate" = analyze the selected views, then generate from those whose analysis allows it.
   `ALTER TABLE studio_analyses ADD COLUMN then_generate jsonb;`,
+  `ALTER TABLE inventory_products ADD COLUMN archived boolean NOT NULL DEFAULT false;
+   ALTER TABLE inventory_assets ADD COLUMN archived boolean NOT NULL DEFAULT false;
+   CREATE VIEW active_inventory_products AS SELECT * FROM inventory_products WHERE NOT archived;
+   CREATE VIEW active_inventory_assets AS SELECT * FROM inventory_assets WHERE NOT archived;`,
+
 ];
 
 async function apply(c: pg.PoolClient, table: string, list: string[]): Promise<void> {

@@ -6,7 +6,7 @@ import { gemini, IMAGE_MODELS, SIZE_PIXELS } from "./config-images.ts";
 import { pool } from "./db.ts";
 import { sniffImage } from "./fsutil.ts";
 import {
-  addSources, createBatch, createProject, geminiStatus, getProjectRow, imagesToday, listProjects, MAX_SOURCES, projectPublic, VIDEO_FRAMES,
+  addSources, createBatch, createProject, geminiStatus, getProjectRow, listProjects, MAX_SOURCES, projectPublic, VIDEO_FRAMES,
   createEditBatch, estimate, regenerate, studioDir, StudioError, type ImageRow, publicReferences, referencesFor, type ReferenceChoice,
   assembleEdit, describeEdit, editSizes, cropSource, SUPPORTING_MAX, type EditOptions, estimatePerImage,
   analysisBlocker, gateStatus, assembleAnalysis, ASSUMED_TEXT_OUTPUT_TOKENS, createAnalysis, createAnalysisSet, planAnalysis, planGeneration, runEvidence, requestInspection, textEstimate,
@@ -76,7 +76,7 @@ studio.get("/config", async (_req, res) => {
     editSizes: editSizes(), supportingMax: SUPPORTING_MAX, supportingPickMax: SUPPORTING_PICK_MAX, priceBySize: Object.fromEntries(editSizes().map((z) => [z, estimate(0, z)])),
     maxReferences: invConfig.maxReferences, modelsAppUrl: invConfig.modelsAppUrl, maxOutputs: g.maxOutputs, maxImages: g.maxImages, maxSources: MAX_SOURCES, videoFrames: VIDEO_FRAMES,
     pricePerImageUsd: est.perImageUsd, priceIsListPrice: est.source === "list", price: est,
-    remainingToday: Math.max(0, g.dailyLimit - (await imagesToday())), dailyLimit: g.dailyLimit });
+    });
 });
 
 

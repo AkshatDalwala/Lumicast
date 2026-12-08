@@ -20,7 +20,6 @@ process.env.GEMINI_IMAGE_ASPECT_RATIO = "1:1";
 process.env.GEMINI_IMAGE_MAX_OUTPUTS_PER_BATCH = "3";
 process.env.GEMINI_PRICE_PER_IMAGE_USD = "";
 process.env.GEMINI_IMAGE_CONCURRENCY = "2";
-process.env.GEMINI_DAILY_IMAGE_LIMIT = "10000";
 process.env.MESHY_API_KEY = "";
 
 // Any real network call fails the test run.

@@ -124,7 +124,7 @@ function categoryText(s: StudioSettings): string {
 /** Name and version of the editing instruction in use; stored with every edited image (prompt_version). The same
  *  instruction is used with and without inventory references, so original-only and reference-assisted edits of the
  *  same target differ only in the references. */
-export const EDIT_PROMPT_VERSION = "jewelry-edit-v20-retain-objects";
+export const EDIT_PROMPT_VERSION = "jewelry-edit-v25-fastening-pattern";
 
 /** Single generation request: no separately generated analysis or paid self-check. */
 const V14_SINGLE_CALL_SYSTEM = `You are a precision jewelry product photographer and image editor. Edit IMAGE T, the target original, into one faithful native-2K catalog photograph.
@@ -191,12 +191,54 @@ Before returning the image, trace the originally soft regions again for broken e
 
 const V19_FINISH_SYSTEM = `Deliver one catalog photograph of the physical jewelry in IMAGE T, on a seamless matte #FFFFFF background through every opening and to every edge. Keep T’s camera angle, scale relationships, overlaps, component count, stone sequence, clasp state, asymmetries and metal and stone colors. Apply only the requested framing. Remove the mirrored floor copy along its actual contact boundary, even where it is sharp or touches the jewelry. Keep genuine rear arcs, multiple rows and reflections on the piece.` + FINISH_GUIDANCE;
 
-export const SINGLE_CALL_SYSTEM = `Edit the background of IMAGE T. Preserve every visible physical object and its placement, including stands, earring holders, hangers, cards, rods, clips and fabric-covered mounts. A black stand against a black backdrop is foreground. Trace its faint rim, texture, highlights and the points where jewelry hangs from it. Keep its color, shape, depth order and extent, including portions continuing to the frame edge. Preserve the angle of each hanging piece and the way the holder obscures its hardware.
+const V20_RETAIN_OBJECTS = `Edit the background of IMAGE T. Preserve every visible physical object and its placement, including stands, earring holders, hangers, cards, rods, clips and fabric-covered mounts. A black stand against a black backdrop is foreground. Trace its faint rim, texture, highlights and the points where jewelry hangs from it. Keep its color, shape, depth order and extent, including portions continuing to the frame edge. Preserve the angle of each hanging piece and the way the holder obscures its hardware.
 
 Replace only exposed backdrop with matte #FFFFFF. White may appear in an opening only where the camera sees the backdrop. Retain any stand visible through it. Remove surrounding floor reflections only where clearly distinguishable from physical objects. In ambiguous dark areas keep the visible structure. Supporting views clarify boundaries; preserve the selected view. Check for missing objects before returning the edit.` + FINISH_GUIDANCE;
 
+const V21_DEEP_FOCUS = V20_RETAIN_OBJECTS + `
+
+Use the deep-focus look of a 50 mm product photograph with focus stacked across the piece, retaining the perspective and framing of IMAGE T. Keep the rear clasp, backs of settings and far links as legible as their evidence allows. Resolve soft edges using the corresponding component in sharper originals. Inventory examples guide interpretation and finish only within their labeled role. A different item or loose diamond cannot establish a missing joint, facet pattern or stone color. Preserve genuine highlights and report a limitation if a critical feature remains unreadable.`;
+
+const V22_DIAMOND_MATCH = V21_DEEP_FOCUS + `
+
+Before editing, trace the visible stone sequence in IMAGE T, including accents. For each distinct setting compare the stone outline, corners, proportions and visible facet arrangement with the supplied loose-diamond examples. Use sharper S views of that same stone to resolve foreshortening or glare. A rectangular outline alone does not establish an emerald cut: look for clipped corners and parallel step facets. Distinguish one pointed end from two. Mixed cuts may alternate or appear only once. Keep each stone in its original seat and orientation.
+
+Use a matching reference only to interpret the facet structure already visible. If no example fits, the stone is colored, or its cut is uncertain, preserve the observed outline, color and light pattern. Never turn an unknown stone into a diamond or infer grade, exact facets or dimensions. Keep the upload's metal polish, bezel edges, prongs, link sequence and clasp state. Preserve facet-to-facet contrast, small bright flashes and adjacent dark bands on polished metal while removing the mirrored floor copy. Silently check the finished image against T stone by stone. Return just the requested photograph when the edit succeeds.`;
+
+const V23_REFLECTION_FACETS = V22_DIAMOND_MATCH + `
+
+FLOOR SEPARATION
+${REFLECTION_GUIDE}
+
+Trace the true lower edge of each physical setting before rendering. Compare the stone sequence with the inverted sequence below that edge. Inspect the far arc and clasp inside the loop as well as the near arc. Preserve every real strand supported by attachments in the originals. Leave the entire mirrored copy out, including its metal rims and colored flashes. Replace that exposed surface with #FFFFFF immediately against the physical outline. Leave no second tier of settings, pale ghost stones or new contact reflection. Keep holders and other physical objects, including black stands.
+
+CUT AND SHINE
+Use the numbered D examples in the inventory guide to compare both silhouette and facet structure for each stone group. Distinguish outline from cut: two rectangular stones can have different facet layouts. For a supported step cut retain straight, nested facet bands and the visible table and clipped corners. For a supported brilliant cut retain distinct angular facets and bright/dark alternation. Adapt the observed facet planes to the stone's orientation. Preserve any readable source facet edges. Resolve only supported soft detail using the matching cut family; a reference supplies no evidence of this stone's exact facet map. Keep each bezel, prong and stone boundary separate.
+
+Pure white surroundings must coexist with dark facet planes and narrow dark bands on metal. Preserve the source's local highlight intensity and optical contrast. Avoid gray opaque stone fills, chalky white facets, crushed black stones, random glitter texture and softened metal edges. Before returning check that each real stone appears once, its cut agrees with visible evidence, and no mirrored row survives. Output the requested single image.`;
+
+const V24_FULL_CLARITY = V23_REFLECTION_FACETS + `
+
+FULL-PIECE CLARITY REQUIREMENT
+The source photograph may have shallow depth of field. The finished product photograph must show the entire visible physical jewelry with deep focus, including the far arc, rear links, clasp tongue, safety catches, hinges, backs of settings and side edges. Treat source defocus as a capture defect to recover. Keep the selected camera pose and every component's position, count, proportions and open or closed state.
+
+Resolve each soft region separately. Find that same component in a sharper supporting view first. For a repeating construction use a clearly resolved corresponding link to understand its edge profile and spacing, then fit the local perspective. Identify whether the rear surface is metal, a stone pavilion, a setting opening or a fastening before drawing it. Keep air gaps open and edges continuous. The rear of a setting must retain its own construction; front diamond facets cannot supply its texture.
+
+Render identifiable components with crisp silhouettes, distinct joints, clean polished planes, narrow controlled highlights and appropriate dark reflection bands. Keep already resolved front stones and metal intact. No bokeh, blurred rear band, melted clasp, fused settings, lumpy beads, noisy pseudo-detail, sharpening halos or invented sparkle. Match the same materials and finish around the complete visible piece.
+
+Inspect the rear arc and fastening at native output size before returning. An output with a crisp front and an unresolved messy rear fails this requirement. Recover readable structure from the supplied evidence and matching construction. If an essential component remains unidentifiable in every supplied view, return a brief limitation naming the sharper view needed. A clean-looking guess cannot establish the uploaded product's actual hardware.`;
+
+export const SINGLE_CALL_SYSTEM = V24_FULL_CLARITY + `
+
+FASTENING PATTERN
+The supplied category inventory illustrates the user's established fastening construction. Identify the matching lock family from its visible attachment points, tongue, receiving box, safety catches, hinges, posts or backing. Use a matching pattern strictly for the construction of that fastening. Fit it to the target's scale and camera angle while preserving the exact attachment ends, opening direction, component count and open/closed state.
+
+Trace the clasp on both ends of IMAGE T separately. Sharper originals of this same piece govern its dimensions and placement. Preserve the visible tongue shape, receiver opening, safety wires, catch studs and hinge connections. A softly focused clasp needs the matching pattern resolved into clean metal edges. Avoid substituting another clasp style, adding catches, changing a tongue into a loop, or closing an open fastening. A category can contain more than one lock family: use only the inventory pattern whose visible features agree with this piece. If no pattern matches, preserve supported source construction and report any essential uncertainty. Apply this rule to fastening hardware actually present; rings without a closure acquire no lock.
+
+Before returning, compare each lock component with the target and matching inventory example. The jewelry's complete outline, pose, stone arrangement, metal and diamond shine, white surroundings and floor-reflection removal requirements continue to apply.`;
+
 export function buildSingleCallPrompt(label: string, category: Category, framing: Framing): string {
-  return `Edit IMAGE T only. Identify the jewelry type and its visible physical components directly from the original evidence within this same edit. Preserve what is visible, including unusual or missing features. Category hint: ${category === "other" ? "unspecified" : category}. Existing view label: ${cleanLabel(label)} (describes this frame; do not rotate it).\nFraming: ${framing === "tight" ? "TIGHT CATALOG: frame all visible physical objects together. Retain original framing where a support reaches the frame edge; otherwise uniform scale and translation only" : "PRESERVE ORIGINAL: retain the target's composition"}.\nUse labeled supporting originals and inventory references only in their stated roles. Keep all physical objects, including the stand. Remove only clear floor duplicates, and preserve metal highlights and diamond optical effects. Keep visible construction, material colors and the target pose. Produce one white-background product image at the API-requested resolution. Resolve soft regions only to the detail supported by the originals; retain a clean material finish and natural highlights. Return only the edited image, or a brief limitation if a faithful edit is not possible.`;
+  return `Edit IMAGE T only. Identify the jewelry type and its visible physical components directly from the original evidence within this same edit. Preserve what is visible, including unusual or missing features. Category hint: ${category === "other" ? "unspecified" : category}. Existing view label: ${cleanLabel(label)} (describes this frame; do not rotate it).\nFraming: ${framing === "tight" ? "TIGHT CATALOG: frame all visible physical objects together. Retain original framing where a support reaches the frame edge; otherwise uniform scale and translation only" : "PRESERVE ORIGINAL: retain the target's composition"}.\nUse labeled supporting originals and inventory references only in their stated roles. Keep all physical objects, including the stand. Remove only clear floor duplicates, and preserve metal highlights and diamond optical effects. Keep visible construction, material colors and the target pose. Produce one white-background product image at the API-requested resolution. Apply the full-piece clarity requirement to every visible rear link, setting and clasp as well as the front. Recover source defocus from supporting evidence while preserving clean material surfaces, natural highlights and all physical components. Return only the edited image, or a brief limitation if a faithful edit is not possible.`;
 }
 
 /** Framing modes for generation. Tight catalog framing is the default for new generations. */
@@ -1287,6 +1329,11 @@ export const SYSTEM_INSTRUCTIONS: Readonly<Record<string, string>> = Object.free
   "jewelry-edit-v17-stone-tone": V17_STONE_TONE_SYSTEM,
   "jewelry-edit-v18-preserve-shine": V18_SHINE_SYSTEM,
   "jewelry-edit-v19-faithful-finish": V19_FINISH_SYSTEM,
+  "jewelry-edit-v20-retain-objects": V20_RETAIN_OBJECTS,
+  "jewelry-edit-v21-50mm-deep-focus": V21_DEEP_FOCUS,
+  "jewelry-edit-v22-diamond-cut-match": V22_DIAMOND_MATCH,
+  "jewelry-edit-v23-reflection-facets": V23_REFLECTION_FACETS,
+  "jewelry-edit-v24-full-piece-clarity": V24_FULL_CLARITY,
   [EDIT_PROMPT_VERSION]: SINGLE_CALL_SYSTEM,
   "jewelry-edit-v13-one-piece": JEWELRY_EDIT_V13_ONE_PIECE,
   "jewelry-edit-v12-exact-view": JEWELRY_EDIT_V12_EXACT_VIEW,

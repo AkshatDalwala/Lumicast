@@ -51,7 +51,6 @@ export const gemini = {
   timeoutMs: intEnv("GEMINI_TIMEOUT_MS", 240_000, 10_000, 600_000),
   /** Requests sent at the same time (default 1: one view after another). */
   concurrency: intEnv("GEMINI_IMAGE_CONCURRENCY", 1, 1, 4),
-  dailyLimit: intEnv("GEMINI_DAILY_IMAGE_LIMIT", 60, 0, 10_000),
   /** Your own price per image, if you want it to replace Google's list price in the estimate. */
   /** Rupees per US dollar, only for showing the spend in ₹ (set USD_INR_RATE to today's rate). */
   usdToInr: /^\d+(\.\d+)?$/.test(env("USD_INR_RATE")) && Number(env("USD_INR_RATE")) > 0 ? Number(env("USD_INR_RATE")) : 88,

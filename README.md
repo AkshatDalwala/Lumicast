@@ -36,7 +36,7 @@ All credentials and settings are in `server/.env` (template: `server/.env.exampl
 | `GEMINI_API_KEY` | Google Gemini API key. Image editing is off until it is set. |
 | `GEMINI_IMAGE_MODEL` | `gemini-nano-banana-2.1` (default), `gemini-3-pro-image` or `gemini-3.1-flash-image`. Anything else switches editing off; nothing is substituted. |
 | `GEMINI_IMAGE_SIZE`, `GEMINI_IMAGE_ASPECT_RATIO` | `2K` (default; `1K`, `4K` also allowed) and `1:1` (default) |
-| `GEMINI_TIMEOUT_MS`, `GEMINI_DAILY_IMAGE_LIMIT`, `GEMINI_IMAGE_CONCURRENCY`, `GEMINI_IMAGE_MAX_OUTPUTS_PER_BATCH`, `GEMINI_PRICE_PER_IMAGE_USD` | Timeout, daily cap, parallel requests, images per run, your own price for the estimate |
+| `GEMINI_TIMEOUT_MS`, `GEMINI_IMAGE_CONCURRENCY`, `GEMINI_IMAGE_MAX_OUTPUTS_PER_BATCH`, `GEMINI_PRICE_PER_IMAGE_USD` | Timeout, parallel requests, images per run, your own price for the estimate |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `SESSION_SECRET` | Sign-in; set with `npm run admin:password` |
 | `DATABASE_URL`, `PORT`, `LAN_ACCESS` | Database, API port (4420), network access |
 
