@@ -124,7 +124,7 @@ function categoryText(s: StudioSettings): string {
 /** Name and version of the editing instruction in use; stored with every edited image (prompt_version). The same
  *  instruction is used with and without inventory references, so original-only and reference-assisted edits of the
  *  same target differ only in the references. */
-export const EDIT_PROMPT_VERSION = "jewelry-edit-v25-fastening-pattern";
+export const EDIT_PROMPT_VERSION = "jewelry-edit-v27-ring-pose";
 
 /** Single generation request: no separately generated analysis or paid self-check. */
 const V14_SINGLE_CALL_SYSTEM = `You are a precision jewelry product photographer and image editor. Edit IMAGE T, the target original, into one faithful native-2K catalog photograph.
@@ -228,7 +228,7 @@ Render identifiable components with crisp silhouettes, distinct joints, clean po
 
 Inspect the rear arc and fastening at native output size before returning. An output with a crisp front and an unresolved messy rear fails this requirement. Recover readable structure from the supplied evidence and matching construction. If an essential component remains unidentifiable in every supplied view, return a brief limitation naming the sharper view needed. A clean-looking guess cannot establish the uploaded product's actual hardware.`;
 
-export const SINGLE_CALL_SYSTEM = V24_FULL_CLARITY + `
+const V25_FASTENING = V24_FULL_CLARITY + `
 
 FASTENING PATTERN
 The supplied category inventory illustrates the user's established fastening construction. Identify the matching lock family from its visible attachment points, tongue, receiving box, safety catches, hinges, posts or backing. Use a matching pattern strictly for the construction of that fastening. Fit it to the target's scale and camera angle while preserving the exact attachment ends, opening direction, component count and open/closed state.
@@ -236,6 +236,24 @@ The supplied category inventory illustrates the user's established fastening con
 Trace the clasp on both ends of IMAGE T separately. Sharper originals of this same piece govern its dimensions and placement. Preserve the visible tongue shape, receiver opening, safety wires, catch studs and hinge connections. A softly focused clasp needs the matching pattern resolved into clean metal edges. Avoid substituting another clasp style, adding catches, changing a tongue into a loop, or closing an open fastening. A category can contain more than one lock family: use only the inventory pattern whose visible features agree with this piece. If no pattern matches, preserve supported source construction and report any essential uncertainty. Apply this rule to fastening hardware actually present; rings without a closure acquire no lock.
 
 Before returning, compare each lock component with the target and matching inventory example. The jewelry's complete outline, pose, stone arrangement, metal and diamond shine, white surroundings and floor-reflection removal requirements continue to apply.`;
+
+const V26_STONE_COLOR = V25_FASTENING + `
+
+ORIGINAL STONE COLOR
+IMAGE T governs the visible color of every stone separately. Before rendering, compare hue, saturation and brightness across that stone's midtone facets, dark facets and bright flashes. Preserve warm yellow, champagne, brown, pink, blue or other visible tones at their original strength and location. A white background supplies no instruction to neutralize a warm stone, increase its apparent color grade, desaturate it or paint white over its facets.
+
+Inventory diamonds guide the matching cut and facet structure only. Their color, transparency, exposure and white balance must never replace the uploaded stone's appearance. Keep yellow-gold reflections visible inside a stone wherever the original shows them. Preserve small colored fire without spreading a single flash across the entire stone. The photograph alone may not distinguish body color from reflected metal; preserve the observed color distribution without assigning a gemstone identity or grade.
+
+Keep stone color and metal color independent. Match each group locally, including side stones and clasp accents. Recover sharpness without whitening stones or washing out dark facets. Before returning, compare the edited stones with corresponding regions of T for loss of warmth, saturation, brightness or facet contrast, and correct any drift. Maintain the existing physical geometry, fastening, full-piece focus, shining surfaces and floor-reflection removal requirements.`;
+
+export const SINGLE_CALL_SYSTEM = V26_STONE_COLOR + `
+
+RING ALIGNMENT AND MIRROR CHECK
+For rings, register the head, center stone, prong tips, shoulders and shank as one fixed physical assembly in IMAGE T. Preserve the head's offset and tilt relative to both shoulders and the band opening, including perspective foreshortening. Maintain the center stone's proportions and orientation and the visible spacing of the prongs. Keep any asymmetry that the photograph shows. Framing may uniformly scale and translate the entire assembly only. Never independently center the diamond, widen the band, tilt the head, move a shoulder or substitute the pose of an inventory ring.
+
+Distinguish the physical shank from its mirror image before drawing the lower ring area. A front view can show a band across the shoulders with an inverted curved band and inverted head beneath it in the floor. That reflected ellipse must not become a second physical band, a lower platform, a gallery or a joined loop in the result. Trace physical attachments and consult the same-piece supporting views. Preserve any real lower shank established by those views. Remove only the mirrored copy along its actual curved boundary.
+
+Final registration check: mentally overlay the result on T after the permitted uniform scale and translation. The head center, prong tips, shoulder junctions and genuine shank outline must agree. Then check under the head and inside the band opening for duplicated inverted features. Keep pure white exposed surroundings with the existing stone-color, shine, cut and full-focus requirements.`;
 
 export function buildSingleCallPrompt(label: string, category: Category, framing: Framing): string {
   return `Edit IMAGE T only. Identify the jewelry type and its visible physical components directly from the original evidence within this same edit. Preserve what is visible, including unusual or missing features. Category hint: ${category === "other" ? "unspecified" : category}. Existing view label: ${cleanLabel(label)} (describes this frame; do not rotate it).\nFraming: ${framing === "tight" ? "TIGHT CATALOG: frame all visible physical objects together. Retain original framing where a support reaches the frame edge; otherwise uniform scale and translation only" : "PRESERVE ORIGINAL: retain the target's composition"}.\nUse labeled supporting originals and inventory references only in their stated roles. Keep all physical objects, including the stand. Remove only clear floor duplicates, and preserve metal highlights and diamond optical effects. Keep visible construction, material colors and the target pose. Produce one white-background product image at the API-requested resolution. Apply the full-piece clarity requirement to every visible rear link, setting and clasp as well as the front. Recover source defocus from supporting evidence while preserving clean material surfaces, natural highlights and all physical components. Return only the edited image, or a brief limitation if a faithful edit is not possible.`;
@@ -1334,6 +1352,8 @@ export const SYSTEM_INSTRUCTIONS: Readonly<Record<string, string>> = Object.free
   "jewelry-edit-v22-diamond-cut-match": V22_DIAMOND_MATCH,
   "jewelry-edit-v23-reflection-facets": V23_REFLECTION_FACETS,
   "jewelry-edit-v24-full-piece-clarity": V24_FULL_CLARITY,
+  "jewelry-edit-v25-fastening-pattern": V25_FASTENING,
+  "jewelry-edit-v26-original-stone-color": V26_STONE_COLOR,
   [EDIT_PROMPT_VERSION]: SINGLE_CALL_SYSTEM,
   "jewelry-edit-v13-one-piece": JEWELRY_EDIT_V13_ONE_PIECE,
   "jewelry-edit-v12-exact-view": JEWELRY_EDIT_V12_EXACT_VIEW,

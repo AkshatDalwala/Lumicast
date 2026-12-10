@@ -31,7 +31,7 @@ const ROLE_RULE: Record<RefRole, string> = {
   "verified-glb-render": "Shows geometry from a model whose association with the target product is verified. It may contain modeling or material differences and is supporting evidence, not an automatic override.",
   "similar-construction": "Helps interpret a component type. It must not supply replacement geometry, clasps, links, settings or patterns.",
   "finish-example": "Defines background, lighting and presentation only. It must not supply geometry, clasps, links, settings, patterns, metal color or stone color.",
-  "diamond-cut": "Use as an optical example only where IMAGE T shows that cut. Preserve the source stone outline, colors, facet pattern and setting.",
+  "diamond-cut": "Use only to interpret matching cut structure. IMAGE T governs each stone’s hue, saturation, brightness, warmth and colored reflections. Preserve its outline, setting and observed facets. Reference color and exposure must not transfer to the jewelry.",
   "neutral-geometry": "Shows shape and structure. Its neutral material must not transfer to the output.",
 };
 
